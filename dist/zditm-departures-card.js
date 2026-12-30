@@ -892,6 +892,10 @@ function searchPlaces(stops, query, origin, limit = 8) {
     return place;
   });
 }
+function listZones(hass) {
+  const states = hass?.states ?? {};
+  return Object.keys(states).filter((id) => id.startsWith("zone.") && zonePosition(hass, id)).map((id) => ({ id, name: String(states[id].attributes?.friendly_name ?? id) })).sort((a2, b2) => a2.name.localeCompare(b2.name, "pl"));
+}
 var __defProp$1 = Object.defineProperty;
 var __decorateClass$1 = (decorators, target, key, kind) => {
   var result = void 0;
@@ -928,7 +932,8 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
     this.routesOld = false;
     this.query = "";
     this.places = [];
-    this.chosen = this.showSearch ? this.storedTarget() : void 0;
+    this.chosen = this.showSearch ? this.stored("to") : void 0;
+    this.chosenFrom = this.showSearch ? this.stored("from") : void 0;
     this.restart();
   }
   getCardSize() {
@@ -972,26 +977,37 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
   get showSearch() {
     return this.isRoute && this.config.search !== false;
   }
-  // The choice belongs to this device and this card's configured start and destination.
-  get storageKey() {
-    return `zditm-departures-card:to:${this.config.from ?? DEFAULTS.from}:${this.config.to}`;
+  get configuredFrom() {
+    return this.config.from ?? DEFAULTS.from;
   }
-  storedTarget() {
+  // Choices belong to this device and this card's configured start and destination.
+  // A preview must reflect the settings being edited, so it neither reads nor changes them.
+  storageKey(kind) {
+    return `zditm-departures-card:${kind}:${this.configuredFrom}:${this.config.to}`;
+  }
+  stored(kind) {
     if (this.preview) return void 0;
     try {
-      return localStorage.getItem(this.storageKey) ?? void 0;
+      return localStorage.getItem(this.storageKey(kind)) ?? void 0;
     } catch {
       return void 0;
     }
   }
-  setTarget(number) {
-    if (!this.preview) {
-      try {
-        if (number === void 0) localStorage.removeItem(this.storageKey);
-        else localStorage.setItem(this.storageKey, number);
-      } catch {
-      }
+  store(kind, value) {
+    if (this.preview) return;
+    try {
+      if (value === void 0) localStorage.removeItem(this.storageKey(kind));
+      else localStorage.setItem(this.storageKey(kind), value);
+    } catch {
     }
+  }
+  setFrom(zone) {
+    this.chosenFrom = zone === this.configuredFrom ? void 0 : zone;
+    this.store("from", this.chosenFrom);
+    this.updateOrigin();
+  }
+  setTarget(number) {
+    this.store("to", number);
     this.applyTarget(number);
   }
   applyTarget(number) {
@@ -1022,7 +1038,15 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
   }
   renderSearch() {
     if (!this.showSearch) return A;
+    const zones = listZones(this.hass);
+    const from = this.chosenFrom ?? this.configuredFrom;
     return b`<div class="search">
+      ${zones.length > 1 ? b`<label class="field">
+        <span class="lbl">Skąd</span>
+        <select class="from-zone" @change=${(e2) => this.setFrom(e2.target.value)}>
+          ${zones.map((z2) => b`<option value=${z2.id} .selected=${z2.id === from}>${z2.name}</option>`)}
+        </select>
+      </label>` : A}
       <div class="field">
         <input class="to" type="text" placeholder="Dokąd?" aria-label="Dokąd?" autocomplete="off" .value=${this.query}
                @input=${(e2) => void this.onQuery(e2)} @keydown=${(e2) => this.onQueryKey(e2)} />
@@ -1042,7 +1066,9 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
   // React to new Home Assistant state: re-read the entity, or notice that the zone moved.
   willUpdate(changed) {
     if (changed.has("preview") && this.showSearch) {
-      const target = this.storedTarget();
+      const target = this.stored("to");
+      this.chosenFrom = this.stored("from");
+      this.updateOrigin();
       if (target !== this.chosen) this.applyTarget(target);
     }
     if (!changed.has("hass")) return;
@@ -1067,8 +1093,12 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
   // hass is replaced on every state change in the house, so only poll when the start really changed.
   updateOrigin() {
     if (!this.hass || !this.isConnected) return;
-    const zone = this.config.from ?? DEFAULTS.from;
-    const next = zonePosition(this.hass, zone);
+    const zone = this.configuredFrom;
+    let next = this.chosenFrom === void 0 ? void 0 : zonePosition(this.hass, this.chosenFrom);
+    if (!next) {
+      this.chosenFrom = void 0;
+      next = zonePosition(this.hass, zone);
+    }
     if (!next) {
       this.origin = void 0;
       this.pollRequest++;
@@ -1237,10 +1267,11 @@ _ZditmDeparturesCard.styles = i$4`
     .badge.replacement { background:#f9a825; color:#1b1b1b; }
     .dir { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .search { margin-bottom:10px; }
-    .field { display:flex; gap:6px; }
-    .to { flex:1; min-width:0; box-sizing:border-box; padding:9px 12px; font:inherit; border-radius:8px;
+    .field { display:flex; align-items:center; gap:6px; margin-bottom:6px; }
+    .lbl { font-size:.85rem; color: var(--secondary-text-color); padding:0 6px 0 2px; }
+    .to, .from-zone { flex:1; min-width:0; box-sizing:border-box; padding:9px 12px; font:inherit; border-radius:8px;
           border:1px solid var(--divider-color); background: var(--secondary-background-color); color: var(--primary-text-color); }
-    .to:focus { outline:none; border-color: var(--primary-color); }
+    .to:focus, .from-zone:focus { outline:none; border-color: var(--primary-color); }
     .reset, .place { font:inherit; color: var(--primary-text-color); background:none; border:none; cursor:pointer; }
     .place { display:block; width:100%; text-align:left; padding:9px 12px; border-bottom:1px solid var(--divider-color); }
     .place:hover, .place:focus { background: var(--secondary-background-color); }
@@ -1291,6 +1322,9 @@ __decorateClass$1([
 __decorateClass$1([
   r$2()
 ], ZditmDeparturesCard.prototype, "chosen");
+__decorateClass$1([
+  r$2()
+], ZditmDeparturesCard.prototype, "chosenFrom");
 __decorateClass$1([
   r$2()
 ], ZditmDeparturesCard.prototype, "query");
@@ -1493,10 +1527,6 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
     this.emit(patch);
     void this.loadRoutePreview();
   }
-  zones() {
-    const states = this.hass?.states ?? {};
-    return Object.keys(states).filter((id) => id.startsWith("zone.")).map((id) => ({ id, name: states[id].attributes?.friendly_name ?? id })).sort((a2, b2) => a2.name.localeCompare(b2.name));
-  }
   emit(patch) {
     this.config = { ...this.config, ...patch };
     this.dispatchEvent(new CustomEvent("config-changed", {
@@ -1622,9 +1652,9 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
     const radius = this.config.radius ?? DEFAULTS.radius;
     const radii = [.../* @__PURE__ */ new Set([100, 200, 300, 500, radius])].sort((a2, b2) => a2 - b2);
     return b`
-      <label>Skąd (strefa Home Assistant)</label>
+      <label>Skąd domyślnie (strefa Home Assistant)</label>
       <select class="ctrl from" @change=${(e2) => this.emitRoute({ from: e2.target.value })}>
-        ${this.zones().map((z2) => b`<option value=${z2.id} ?selected=${from === z2.id}>${z2.name}</option>`)}
+        ${listZones(this.hass).map((z2) => b`<option value=${z2.id} ?selected=${from === z2.id}>${z2.name}</option>`)}
       </select>
       <label>Promień (w linii prostej)</label>
       <select class="ctrl radius" @change=${(e2) => this.emitRoute({ radius: Number(e2.target.value) })}>
@@ -1632,7 +1662,7 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
       </select>
       <label><input type="checkbox" class="search" .checked=${this.config.search !== false}
         @change=${(e2) => this.emit({ search: e2.target.checked ? void 0 : false })} />
-        Pole „Dokąd?” na karcie</label>`;
+        Pola „Skąd” i „Dokąd?” na karcie</label>`;
   }
   renderRoutePreview() {
     if (!this.config.to) return A;
@@ -1693,7 +1723,7 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
             a ta sama nazwa (np. „Wojska Polskiego”) jest też w Policach/Tanowie. Numer słupka znajdziesz na
             <a href="https://www.zditm.szczecin.pl/pl/pasazer/rozklady-jazdy/mapa-przystankow-i-pojazdow" target="_blank" rel="noopener noreferrer">mapie przystanków ZDiTM</a>.</div>
           <button type="button" class="ctrl mapbtn" @click=${() => void this.toggleMap()}>
-            🗺️ ${this.mapOpen ? "Ukryj mapę" : "Wybierz na mapie"}
+            🗺️ ${this.mapOpen ? "Ukryj mapę" : source === "route" ? "Wybierz cel na mapie" : "Wybierz na mapie"}
           </button>
           ${this.mapLoading ? b`<div class="pl muted">Ładuję mapę…</div>` : A}
           ${this.mapError ? b`<div class="pl muted">${this.mapError}</div>` : A}
@@ -1803,7 +1833,7 @@ window.customCards.push({
   preview: true,
   documentationURL: "https://github.com/GreatAnubis/zditm-departures-card"
 });
-console.info("%c ZDITM-DEPARTURES-CARD %c 0.4.2 ", "background:#1565c0;color:#fff", "background:#333;color:#fff");
+console.info("%c ZDITM-DEPARTURES-CARD %c 0.5.0 ", "background:#1565c0;color:#fff", "background:#333;color:#fff");
 var commonjsGlobal = typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : typeof global !== "undefined" ? global : typeof self !== "undefined" ? self : {};
 function getDefaultExportFromCjs(x2) {
   return x2 && x2.__esModule && Object.prototype.hasOwnProperty.call(x2, "default") ? x2["default"] : x2;

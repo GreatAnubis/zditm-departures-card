@@ -1789,7 +1789,7 @@ window.customCards.push({
   preview: true,
   documentationURL: "https://github.com/GreatAnubis/zditm-departures-card"
 });
-console.info("%c ZDITM-DEPARTURES-CARD %c 0.4.0 ", "background:#1565c0;color:#fff", "background:#333;color:#fff");
+console.info("%c ZDITM-DEPARTURES-CARD %c 0.4.1 ", "background:#1565c0;color:#fff", "background:#333;color:#fff");
 var commonjsGlobal = typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : typeof global !== "undefined" ? global : typeof self !== "undefined" ? self : {};
 function getDefaultExportFromCjs(x2) {
   return x2 && x2.__esModule && Object.prototype.hasOwnProperty.call(x2, "default") ? x2["default"] : x2;
@@ -11399,9 +11399,10 @@ function mountStopMap(container, stops, opts) {
   const data = toMarkerData(stops);
   const view = initialView(data, opts.selectedNumber);
   const map = L$1.map(container).setView(view.center, view.zoom);
-  L$1.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  L$1.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-    maxZoom: 19
+    maxZoom: 19,
+    referrerPolicy: "strict-origin-when-cross-origin"
   }).addTo(map);
   const renderer = L$1.canvas();
   const markers = /* @__PURE__ */ new Map();

@@ -9,9 +9,9 @@ customElements.define('zditm-departures-card-editor', ZditmDeparturesCardEditor)
 (window as any).customCards.push({
   type: 'zditm-departures-card',
   name: 'ZDiTM Odjazdy',
-  description: 'Tablica odjazdów ZDiTM Szczecin dla wybranego przystanku.',
+  description: 'Tablica odjazdów ZDiTM Szczecin dla wybranego przystanku lub dojazdu do celu.',
   preview: true,
   documentationURL: 'https://github.com/GreatAnubis/zditm-departures-card',
 });
 
-console.info('%c ZDITM-DEPARTURES-CARD %c 0.2.0 ', 'background:#1565c0;color:#fff', 'background:#333;color:#fff');
+console.info('%c ZDITM-DEPARTURES-CARD %c 0.3.0 ', 'background:#1565c0;color:#fff', 'background:#333;color:#fff');

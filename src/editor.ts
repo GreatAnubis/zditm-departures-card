@@ -1,10 +1,14 @@
-import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
+import { LitElement, html, css, nothing, type TemplateResult, type PropertyValues } from 'lit';
 import { property, state } from 'lit/decorators.js';
 import { ref, createRef, type Ref } from 'lit/directives/ref.js';
 import type { CardConfig, Stop, DisplayResponse } from './types';
 import { zditmApi } from './zditm-api';
 import { loadMapResources } from './stop-map-data';
 import type { StopMapHandle } from './stop-map';
+import { DEFAULTS } from './types';
+import { planRoute, planMessage, zonePosition, formatDistance, type RoutePlan } from './routes';
+
+type Source = 'stop' | 'entity' | 'route';
 
 interface HassLike {
   states?: Record<string, { state?: string; attributes?: Record<string, any> }>;
@@ -16,6 +20,9 @@ export class ZditmDeparturesCardEditor extends LitElement {
   @state() private query = '';
   @state() private results: Stop[] = [];
   @state() private preview?: DisplayResponse;
+  @state() private routePlan?: RoutePlan;
+  @state() private routeError?: string;
+  private previewRequest = 0;
   @state() private mapOpen = false;
   @state() private mapLoading = false;
   @state() private mapError?: string;
@@ -32,7 +39,43 @@ export class ZditmDeparturesCardEditor extends LitElement {
 
   public setConfig(config: CardConfig): void {
     this.config = { ...config };
-    if (config.stop) void this.loadPreview(config.stop);
+    if (this.source === 'route') void this.loadRoutePreview();
+    else if (config.stop) void this.loadPreview(config.stop);
+  }
+
+  private get source(): Source {
+    if (this.config.to !== undefined) return 'route';
+    return this.config.entity ? 'entity' : 'stop';
+  }
+
+  // Show which nearby stops have a direct line to the destination.
+  private async loadRoutePreview(): Promise<void> {
+    const request = ++this.previewRequest;
+    const { to, from = DEFAULTS.from, radius = DEFAULTS.radius } = this.config;
+    this.routePlan = undefined;
+    this.routeError = undefined;
+    const origin = zonePosition(this.hass, from);
+    if (!to) return;
+    if (!origin) { this.routeError = `Brak strefy: ${from}`; return; }
+    try {
+      const [stops, routes] = await Promise.all([zditmApi.fetchStops(), zditmApi.fetchRoutes()]);
+      if (request === this.previewRequest) this.routePlan = planRoute(stops, routes.patterns, origin, radius, to);
+    } catch (e) {
+      if (request === this.previewRequest) this.routeError = e instanceof Error ? e.message : 'Błąd pobierania danych';
+    }
+  }
+
+  private emitRoute(patch: Partial<CardConfig>): void {
+    this.emit(patch);
+    void this.loadRoutePreview();
+  }
+
+  private zones(): { id: string; name: string }[] {
+    const states = this.hass?.states ?? {};
+    return Object.keys(states)
+      .filter(id => id.startsWith('zone.'))
+      .map(id => ({ id, name: states[id].attributes?.friendly_name ?? id }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   private emit(patch: Partial<CardConfig>): void {
@@ -48,9 +91,10 @@ export class ZditmDeparturesCardEditor extends LitElement {
   }
 
   private async pickStop(stop: Stop): Promise<void> {
-    this.emit({ stop: stop.number, entity: undefined, title: undefined });
     this.results = [];
     this.query = stop.name;
+    if (this.source === 'route') { this.emitRoute({ to: stop.number, title: undefined }); return; }
+    this.emit({ stop: stop.number, entity: undefined, title: undefined });
     await this.loadPreview(stop.number);
   }
 
@@ -85,10 +129,11 @@ export class ZditmDeparturesCardEditor extends LitElement {
   }
 
   private selectStopFromMap(picked: { number: string; name: string }): void {
-    this.emit({ stop: picked.number, entity: undefined, title: undefined });
     this.results = [];
     this.query = picked.name;
     this.mapHandle?.setSelected(picked.number);
+    if (this.source === 'route') { this.emitRoute({ to: picked.number, title: undefined }); return; }
+    this.emit({ stop: picked.number, entity: undefined, title: undefined });
     void this.loadPreview(picked.number);
   }
 
@@ -101,11 +146,16 @@ export class ZditmDeparturesCardEditor extends LitElement {
     }
   }
 
+  protected willUpdate(changed: PropertyValues): void {
+    // hass may be set after setConfig; the preview needs it for the zone position.
+    if (changed.has('hass') && !changed.get('hass') && this.config && this.source === 'route') void this.loadRoutePreview();
+  }
+
   protected updated(): void {
     const el = this.mapContainerRef.value;
     if (this.mapOpen && el && !this.mapHandle && this.mountMap) {
       this.mapHandle = this.mountMap(el, this.mapStops, {
-        selectedNumber: this.config.stop,
+        selectedNumber: this.source === 'route' ? this.config.to : this.config.stop,
         onPick: (p) => this.selectStopFromMap(p),
         loadDirections: (n) => this.loadStopDirections(n),
       });
@@ -137,13 +187,46 @@ export class ZditmDeparturesCardEditor extends LitElement {
   }
 
   private onSource(e: Event): void {
-    const source = (e.target as HTMLSelectElement).value;
-    if (source === 'entity') {
+    const source = (e.target as HTMLSelectElement).value as Source;
+    const noRoute = { to: undefined, from: undefined, radius: undefined };
+    this.closeMap();
+    this.query = '';
+    this.results = [];
+    if (source === 'route') {
+      this.emitRoute({ stop: undefined, entity: undefined, to: '', from: DEFAULTS.from, radius: DEFAULTS.radius });
+    } else if (source === 'entity') {
       const first = this.integrationSensors()[0]?.id;
-      this.emit({ stop: undefined, entity: first });
+      this.emit({ ...noRoute, stop: undefined, entity: first });
     } else {
-      this.emit({ entity: undefined });
+      this.emit({ ...noRoute, entity: undefined });
     }
+  }
+
+  private renderRouteFields(): TemplateResult {
+    const from = this.config.from ?? DEFAULTS.from;
+    const radius = this.config.radius ?? DEFAULTS.radius;
+    const radii = [...new Set([100, 200, 300, 500, radius])].sort((a, b) => a - b);
+    return html`
+      <label>Skąd (strefa Home Assistant)</label>
+      <select class="ctrl from" @change=${(e: Event) => this.emitRoute({ from: (e.target as HTMLSelectElement).value })}>
+        ${this.zones().map(z => html`<option value=${z.id} ?selected=${from === z.id}>${z.name}</option>`)}
+      </select>
+      <label>Promień (w linii prostej)</label>
+      <select class="ctrl radius" @change=${(e: Event) => this.emitRoute({ radius: Number((e.target as HTMLSelectElement).value) })}>
+        ${radii.map(r => html`<option value=${r} ?selected=${radius === r}>${r} m</option>`)}
+      </select>`;
+  }
+
+  private renderRoutePreview(): TemplateResult | typeof nothing {
+    if (!this.config.to) return nothing;
+    const plan = this.routePlan;
+    const message = this.routeError
+      ?? (plan ? planMessage(plan, this.config.to, this.config.radius ?? DEFAULTS.radius) : 'Ładuję…');
+    return html`<div class="preview">
+      <div class="ptitle">Do: ${plan?.targetName || this.config.to}</div>
+      ${message ? html`<div class="pl muted">${message}</div>` : plan!.stops.map(s => html`
+        <div class="pl">${s.name} · ${formatDistance(s.distance)}: ${[...new Set(s.keys.map(k => k.line))].join(', ')}</div>`)}
+    </div>`;
   }
 
   private linesValue(): string {
@@ -162,7 +245,7 @@ export class ZditmDeparturesCardEditor extends LitElement {
 
   render(): TemplateResult {
     if (!this.config) return html``;
-    const source: 'stop' | 'entity' = this.config.entity ? 'entity' : 'stop';
+    const source = this.source;
     const sensors = this.integrationSensors();
     const directions = source === 'entity'
       ? (this.config.entity ? this.entityDirections(this.config.entity) : [])
@@ -173,9 +256,10 @@ export class ZditmDeparturesCardEditor extends LitElement {
     return html`
       <div class="form">
         <label>Źródło danych</label>
-        <select class="ctrl" @change=${(e: Event) => this.onSource(e)}>
+        <select class="ctrl source" @change=${(e: Event) => this.onSource(e)}>
           <option value="stop" ?selected=${source === 'stop'}>API ZDiTM (numer przystanku)</option>
           <option value="entity" ?selected=${source === 'entity'}>Integracja Home Assistant (encja)</option>
+          <option value="route" ?selected=${source === 'route'}>Dojazd do celu (przystanki w pobliżu)</option>
         </select>
 
         ${source === 'entity' ? html`
@@ -187,7 +271,7 @@ export class ZditmDeparturesCardEditor extends LitElement {
             </select>` : html`
             <div class="pl muted">Brak encji integracji ZDiTM. Zainstaluj integrację hass-zditm-szczecin i dodaj przystanek.</div>`}
         ` : html`
-          <label>Przystanek *</label>
+          <label>${source === 'route' ? 'Cel (przystanek) *' : 'Przystanek *'}</label>
           <input class="ctrl" .value=${this.query} placeholder="Szukaj po nazwie…"
                  @input=${(e: Event) => void this.onSearch(e)} />
           ${this.results.length ? html`<div class="results">
@@ -206,8 +290,9 @@ export class ZditmDeparturesCardEditor extends LitElement {
           ${this.mapError ? html`<div class="pl muted">${this.mapError}</div>` : nothing}
           ${this.mapOpen ? html`<div class="mapwrap" ${ref(this.mapContainerRef)}></div>` : nothing}
         `}
+        ${source === 'route' ? html`${this.renderRouteFields()}${this.renderRoutePreview()}` : nothing}
 
-        ${(this.config.stop || this.config.entity) ? html`<div class="preview">
+        ${source !== 'route' && (this.config.stop || this.config.entity) ? html`<div class="preview">
           <div class="ptitle">${source === 'entity' ? 'Encja obsługuje:' : `Słupek ${this.config.stop} obsługuje:`}</div>
           ${directions.length ? directions.map(d => html`<div class="pl">${d}</div>`)
                               : html`<div class="pl muted">brak danych podglądu</div>`}
@@ -231,7 +316,7 @@ export class ZditmDeparturesCardEditor extends LitElement {
         <input class="ctrl" type="number" min="1" .value=${String(this.config.count ?? 3)}
                @change=${(e: Event) => { const n = Number((e.target as HTMLInputElement).value); this.emit({ count: Number.isFinite(n) && n > 0 ? n : undefined }); }} />
 
-        ${source === 'stop' ? html`
+        ${source !== 'entity' ? html`
           <label>Odświeżanie</label>
           <select class="ctrl" @change=${(e: Event) => this.emit({ refresh: Number((e.target as HTMLSelectElement).value) })}>
             ${[{ v: 30, l: '30 s' }, { v: 60, l: '1 min' }, { v: 90, l: '90 s' }, { v: 120, l: '2 min' }, { v: 300, l: '5 min' }].map(o => html`

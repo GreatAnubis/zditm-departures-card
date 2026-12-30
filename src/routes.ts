@@ -106,3 +106,26 @@ export function routesStale(file: RoutesFile, now: number): boolean {
   const generated = Date.parse(file.generated_at);
   return !(now - generated <= ROUTES_MAX_AGE_MS);
 }
+
+export function formatDistance(metres: number): string {
+  return `${Math.round(metres / 10) * 10} m`;
+}
+
+// Why the plan has nothing to show; undefined when it does.
+export function planMessage(plan: RoutePlan, to: string, radius: number): string | undefined {
+  switch (plan.status) {
+    case 'no_target': return to ? `Nie znaleziono celu: ${to}` : 'Wybierz cel w ustawieniach karty';
+    case 'at_target': return 'Jesteś już przy celu';
+    case 'no_stops': return `Brak przystanków w promieniu ${radius} m`;
+    case 'no_lines': return `Brak bezpośrednich połączeń do: ${plan.targetName}`;
+    default: return undefined;
+  }
+}
+
+// Coordinates of a Home Assistant zone, or undefined when it does not exist.
+export function zonePosition(hass: unknown, zone: string): Position | undefined {
+  const a = (hass as { states?: Record<string, { attributes?: Record<string, unknown> }> } | undefined)
+    ?.states?.[zone]?.attributes;
+  if (typeof a?.latitude !== 'number' || typeof a?.longitude !== 'number') return undefined;
+  return { latitude: a.latitude, longitude: a.longitude };
+}

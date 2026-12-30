@@ -52,6 +52,8 @@ from: zone.home      # strefa Home Assistant, od której liczymy
 radius: 300          # promień w metrach
 ```
 
+- Pole **„Dokąd?”** na karcie pozwala zmienić cel bez edycji pulpitu. Wybór zapamiętuje się na danym urządzeniu,
+  a ✕ przywraca cel z ustawień. `to: ""` to karta bez celu domyślnego, `search: false` ukrywa pole.
 - Odległość jest liczona w linii prostej, dojście może być dłuższe.
 - Ta sama linia i kierunek pojawia się raz, z najbliższego przystanku (karta sprawdza najwyżej 10 przystanków).
 - Widać tylko najbliższe odjazdy z tablic. Planowania na konkretną godzinę i przesiadek nie ma.
@@ -79,6 +81,7 @@ count: 3             # 1, 2, 3 … lub duża wartość, aby pokazać wszystkie
 | `entity` | — (wymagane, jeśli brak `stop` i `to`) | Encja sensora integracji (tryb HA) |
 | `to` | — | Numer słupka celu (tryb „Dojazd do celu”) |
 | `from` | `zone.home` | Strefa startowa (tylko z `to`) |
+| `search` | `true` | Pole „Dokąd?” na karcie (tylko z `to`) |
 | `radius` | `300` | Promień w metrach (tylko z `to`) |
 | `title` | nazwa z API | Nagłówek karty |
 | `lines` | wszystkie | Filtr linii |

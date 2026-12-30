@@ -40,6 +40,7 @@ const text = (el: ZditmDeparturesCard, sel = 'ha-card') =>
   [...el.shadowRoot!.querySelectorAll(sel)].map(n => n.textContent!.replace(/\s+/g, ' ').trim());
 
 beforeEach(() => {
+  localStorage.clear();
   vi.clearAllMocks();
   api.fetchStops.mockResolvedValue(STOPS);
   api.fetchRoutes.mockResolvedValue(routes(ROUTES));
@@ -74,7 +75,8 @@ describe('route mode', () => {
   it.each([
     ['missing zone', { from: 'zone.xyz' }, 'Brak strefy: zone.xyz'],
     ['no stops', { radius: 50 }, 'Brak przystanków w promieniu 50 m'],
-    ['no destination chosen', { to: '' }, 'Wybierz cel'],
+    ['no destination chosen', { to: '' }, 'Wpisz cel w polu „Dokąd?”'],
+    ['no destination, field hidden', { to: '', search: false }, 'Wybierz cel w ustawieniach karty'],
     ['unknown destination', { to: '999' }, 'Nie znaleziono celu: 999'],
   ])('explains: %s', async (_n, cfg, message) => {
     expect(text(await mount(cfg))[0]).toContain(message);
@@ -188,5 +190,71 @@ describe('review regressions', () => {
     el.hass = hass();
     await settle(el);
     expect(text(el)[0]).toContain('HTTP 500');
+  });
+});
+
+describe('"Dokąd?" field', () => {
+  const field = (el: ZditmDeparturesCard) => el.shadowRoot!.querySelector('input.to') as HTMLInputElement | null;
+  const results = (el: ZditmDeparturesCard) => [...el.shadowRoot!.querySelectorAll<HTMLElement>('.place')];
+  async function type(el: ZditmDeparturesCard, value: string) {
+    const input = field(el)!;
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+    await settle(el);
+  }
+
+  it('changes the destination from the card and remembers it on this device', async () => {
+    const el = await mount({ title: 'Na mecz' });
+    expect(text(el, '.stop')).toEqual(['Na mecz']);
+    await type(el, 'inny');
+    expect(results(el).map(r => r.textContent!.trim())).toEqual(['Inny cel']);
+    results(el)[0].click();
+    await settle(el);
+    expect(text(el, '.stop')).toEqual(['Do: Inny cel']);
+    expect(text(el, '.badge')).toEqual(['7']);
+    expect(results(el)).toEqual([]);
+    expect(field(el)!.value).toBe('');
+    expect(text(await mount({ title: 'Na mecz' }), '.stop')).toEqual(['Do: Inny cel']);
+  });
+
+  it('returns to the configured destination', async () => {
+    const el = await mount();
+    await type(el, 'inny');
+    results(el)[0].click();
+    await settle(el);
+    (el.shadowRoot!.querySelector('.reset') as HTMLElement).click();
+    await settle(el);
+    expect(text(el, '.stop')).toEqual(['Do: Arena Szczecin']);
+    expect(el.shadowRoot!.querySelector('.reset')).toBeNull();
+    expect(text(await mount(), '.stop')).toEqual(['Do: Arena Szczecin']);
+  });
+
+  it('starts from an empty destination, picking the first hint with Enter', async () => {
+    const el = await mount({ to: '' });
+    await type(el, 'arena');
+    field(el)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await settle(el);
+    expect(text(el, '.stop')).toEqual(['Do: Arena Szczecin']);
+  });
+
+  it('says when nothing matches and closes hints with Escape', async () => {
+    const el = await mount();
+    await type(el, 'qqq');
+    expect(text(el)[0]).toContain('Nie znaleziono przystanku');
+    field(el)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await settle(el);
+    expect(text(el)[0]).not.toContain('Nie znaleziono przystanku');
+  });
+
+  it('stays available when departures cannot be loaded', async () => {
+    api.fetchDisplay.mockRejectedValue(new Error('HTTP 500'));
+    const el = await mount();
+    expect(text(el)[0]).toContain('HTTP 500');
+    expect(field(el)).toBeTruthy();
+  });
+
+  it('is absent when switched off and in stop mode', async () => {
+    expect(field(await mount({ search: false }))).toBeNull();
+    expect(field(await mount({ to: undefined, stop: 'A1' }))).toBeNull();
   });
 });

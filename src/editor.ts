@@ -190,7 +190,7 @@ export class ZditmDeparturesCardEditor extends LitElement {
 
   private onSource(e: Event): void {
     const source = (e.target as HTMLSelectElement).value as Source;
-    const noRoute = { to: undefined, from: undefined, radius: undefined };
+    const noRoute = { search: undefined, to: undefined, from: undefined, radius: undefined };
     this.closeMap();
     this.query = '';
     this.results = [];
@@ -216,7 +216,10 @@ export class ZditmDeparturesCardEditor extends LitElement {
       <label>Promień (w linii prostej)</label>
       <select class="ctrl radius" @change=${(e: Event) => this.emitRoute({ radius: Number((e.target as HTMLSelectElement).value) })}>
         ${radii.map(r => html`<option value=${r} ?selected=${radius === r}>${r} m</option>`)}
-      </select>`;
+      </select>
+      <label><input type="checkbox" class="search" .checked=${this.config.search !== false}
+        @change=${(e: Event) => this.emit({ search: (e.target as HTMLInputElement).checked ? undefined : false })} />
+        Pole „Dokąd?” na karcie</label>`;
   }
 
   private renderRoutePreview(): TemplateResult | typeof nothing {
@@ -273,7 +276,7 @@ export class ZditmDeparturesCardEditor extends LitElement {
             </select>` : html`
             <div class="pl muted">Brak encji integracji ZDiTM. Zainstaluj integrację hass-zditm-szczecin i dodaj przystanek.</div>`}
         ` : html`
-          <label>${source === 'route' ? 'Cel (przystanek) *' : 'Przystanek *'}</label>
+          <label>${source === 'route' ? 'Cel domyślny (przystanek)' : 'Przystanek *'}</label>
           <input class="ctrl" .value=${this.query} placeholder="Szukaj po nazwie…"
                  @input=${(e: Event) => void this.onSearch(e)} />
           ${this.results.length ? html`<div class="results">

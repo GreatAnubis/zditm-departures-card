@@ -4,7 +4,7 @@ import type { CardConfig, DisplayResponse, Departure, LineInfo, LineCategory } f
 import { DEFAULTS, DEFAULT_TRAM_LINES } from './types';
 import { zditmApi } from './zditm-api';
 import { filterDepartures, selectDepartures, isLive, departureClock, departureRelative, categorize, displayFromEntity } from './format';
-import { planRoute, mergeBoards, routesStale, planMessage, zonePosition, formatDistance, type Position } from './routes';
+import { planRoute, mergeBoards, routesStale, planMessage, zonePosition, formatDistance, searchPlaces, type Position, type Place } from './routes';
 
 export class ZditmDeparturesCard extends LitElement {
   @property({ attribute: false }) public hass?: unknown;
@@ -16,6 +16,9 @@ export class ZditmDeparturesCard extends LitElement {
   @state() private lineIndex?: Map<string, LineInfo>;
   @state() private notice?: string;       // route mode: why there is nothing to list
   @state() private routesOld = false;
+  @state() private chosen?: string;       // route mode: destination picked on the card
+  @state() private query = '';
+  @state() private places: Place[] = [];
   private origin?: Position;
   private pollRequest = 0;               // discards answers for an outdated config
   private timer?: number;
@@ -38,6 +41,9 @@ export class ZditmDeparturesCard extends LitElement {
     this.config = config.to === undefined ? config : { ...config, to: String(config.to ?? '') };
     this.notice = undefined;
     this.routesOld = false;
+    this.query = '';
+    this.places = [];
+    this.chosen = this.showSearch ? this.storedTarget() : undefined;
     this.restart();
   }
 
@@ -75,6 +81,62 @@ export class ZditmDeparturesCard extends LitElement {
   }
 
   private get isRoute(): boolean { return this.config?.to !== undefined; }
+  private get showSearch(): boolean { return this.isRoute && this.config.search !== false; }
+
+  // The choice belongs to this device and this card's configured start and destination.
+  private get storageKey(): string {
+    return `zditm-departures-card:to:${this.config.from ?? DEFAULTS.from}:${this.config.to}`;
+  }
+  private storedTarget(): string | undefined {
+    try { return localStorage.getItem(this.storageKey) ?? undefined; } catch { return undefined; }
+  }
+
+  private setTarget(number: string | undefined): void {
+    this.chosen = number;
+    this.query = '';
+    this.places = [];
+    try {
+      if (number === undefined) localStorage.removeItem(this.storageKey);
+      else localStorage.setItem(this.storageKey, number);
+    } catch { /* storage blocked: the choice lasts until the page is reloaded */ }
+    if (!this.origin) return;
+    this.data = undefined;
+    this.error = undefined;
+    this.notice = undefined;
+    void this.pollRoute();
+  }
+
+  private async onQuery(e: Event): Promise<void> {
+    const query = (e.target as HTMLInputElement).value;
+    this.query = query;
+    try {
+      const stops = await zditmApi.fetchStops();
+      if (query === this.query) this.places = searchPlaces(stops, query, this.origin);
+    } catch { /* the card itself reports that data cannot be loaded */ }
+  }
+
+  private onQueryKey(e: KeyboardEvent): void {
+    if (e.key === 'Enter' && this.places.length) this.setTarget(this.places[0].number);
+    if (e.key === 'Escape') { this.query = ''; this.places = []; }
+  }
+
+  private renderSearch(): TemplateResult | typeof nothing {
+    if (!this.showSearch) return nothing;
+    return html`<div class="search">
+      <div class="field">
+        <input class="to" type="text" placeholder="Dokąd?" aria-label="Dokąd?" autocomplete="off" .value=${this.query}
+               @input=${(e: Event) => void this.onQuery(e)} @keydown=${(e: KeyboardEvent) => this.onQueryKey(e)} />
+        ${this.chosen !== undefined && this.config.to ? html`
+          <button type="button" class="reset" title="Wróć do celu z ustawień karty"
+                  @click=${() => this.setTarget(undefined)}>✕</button>` : nothing}
+      </div>
+      ${this.places.map(p => html`
+        <button type="button" class="place" @click=${() => this.setTarget(p.number)}>
+          ${p.name}${p.hint ? html` <span class="hint">${p.hint}</span>` : nothing}</button>`)}
+      ${this.query.trim() && !this.places.length ? html`<div class="msg">Nie znaleziono przystanku</div>` : nothing}
+    </div>`;
+  }
+
   private get refreshMs(): number {
     return Math.max(DEFAULTS.minRefresh, this.config.refresh ?? DEFAULTS.refresh) * 1000;
   }
@@ -118,7 +180,7 @@ export class ZditmDeparturesCard extends LitElement {
     if (!this.origin) return;
     const request = ++this.pollRequest;
     const origin = this.origin;
-    const to = this.config.to ?? '';
+    const to = this.chosen ?? this.config.to ?? '';
     const radius = this.config.radius ?? DEFAULTS.radius;
     try {
       const [stops, routes] = await Promise.all([zditmApi.fetchStops(), zditmApi.fetchRoutes()]);
@@ -136,7 +198,7 @@ export class ZditmDeparturesCard extends LitElement {
       if (failure && !boards.size) throw failure.reason;
 
       this.data = mergeBoards(plan, boards, new Date());
-      this.notice = planMessage(plan, to, radius);
+      this.notice = planMessage(plan, to, radius, this.showSearch);
       this.routesOld = routesStale(routes, Date.now());
       this.stale = failure !== undefined;
       this.error = undefined;
@@ -200,20 +262,22 @@ export class ZditmDeparturesCard extends LitElement {
   }
 
   render(): TemplateResult {
-    if (this.error) return html`<ha-card><div class="msg error">${this.error}</div></ha-card>`;
-    if (!this.data) return html`<ha-card><div class="msg">Ładowanie…</div></ha-card>`;
+    if (this.error) return html`<ha-card>${this.renderSearch()}<div class="msg error">${this.error}</div></ha-card>`;
+    if (!this.data) return html`<ha-card>${this.renderSearch()}<div class="msg">Ładowanie…</div></ha-card>`;
 
     const cfg = this.config;
     const tramLines = (cfg.tram_lines ?? DEFAULT_TRAM_LINES).map(String);
     const filtered = filterDepartures(this.data.departures, { lines: cfg.lines, directions: cfg.directions });
     const mode = cfg.mode ?? DEFAULTS.mode;
     const shown = selectDepartures(filtered, mode, cfg.count ?? DEFAULTS.count);
-    const title = cfg.title ?? this.data.stop_name;
+    // A fixed title would describe the configured destination, not the one picked on the card.
+    const title = (this.chosen === undefined ? cfg.title : undefined) ?? this.data.stop_name;
     const showHeader = cfg.show_header ?? DEFAULTS.show_header;
     const now = new Date();
 
     return html`
       <ha-card>
+        ${this.renderSearch()}
         ${showHeader ? html`<div class="head">
           <span class="stop">${title}</span>
           ${this.stale ? html`<span class="stale" title="Dane nieaktualne">⚠ nieaktualne</span>` : nothing}
@@ -277,6 +341,15 @@ export class ZditmDeparturesCard extends LitElement {
     .badge.night { background:#37474f; }
     .badge.replacement { background:#f9a825; color:#1b1b1b; }
     .dir { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .search { margin-bottom:10px; }
+    .field { display:flex; gap:6px; }
+    .to { flex:1; min-width:0; box-sizing:border-box; padding:9px 12px; font:inherit; border-radius:8px;
+          border:1px solid var(--divider-color); background: var(--secondary-background-color); color: var(--primary-text-color); }
+    .to:focus { outline:none; border-color: var(--primary-color); }
+    .reset, .place { font:inherit; color: var(--primary-text-color); background:none; border:none; cursor:pointer; }
+    .place { display:block; width:100%; text-align:left; padding:9px 12px; border-bottom:1px solid var(--divider-color); }
+    .place:hover, .place:focus { background: var(--secondary-background-color); }
+    .hint { font-size:.8rem; color: var(--secondary-text-color); }
     .from { overflow:hidden; text-overflow:ellipsis; font-size:.8rem; color: var(--secondary-text-color); }
     .old { font-size:.78rem; color: var(--warning-color, #e0a030); margin-bottom:6px; }
     .when { font-weight:600; text-align:right; white-space:nowrap; }

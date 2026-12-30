@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { distanceM, targetGroup, planRoute, mergeBoards, routesStale } from '../src/routes';
+import { distanceM, targetGroup, planRoute, mergeBoards, routesStale, searchPlaces } from '../src/routes';
 import type { Departure, DisplayResponse, RoutePattern, Stop } from '../src/types';
 
 // 0.001 degree of latitude is about 111 m.
@@ -107,5 +107,23 @@ describe('routesStale', () => {
     expect(routesStale(file('2026-12-28T12:00:00Z'), now)).toBe(false);
     expect(routesStale(file('2026-12-27T11:00:00Z'), now)).toBe(true);
     expect(routesStale(file('?'), now)).toBe(true);
+  });
+});
+
+describe('searchPlaces', () => {
+  const RODLA = stop('R1', 'Plac Rodła', 0.02);
+  const list = [stop('X1', 'Nowy Plac', 0.03), RODLA, stop('R2', 'Plac Rodła', 0.0205), ...STOPS];
+  it('ignores case and Polish letters and lists a place once', () => {
+    expect(searchPlaces(list, ' RODLA ', HOME)).toEqual([{ number: 'R1', name: 'Plac Rodła' }]);
+  });
+  it('puts names starting with the query first and respects the limit', () => {
+    expect(searchPlaces(list, 'plac', HOME).map(p => p.name)).toEqual(['Plac Rodła', 'Nowy Plac']);
+    expect(searchPlaces(list, 'plac', HOME, 1)).toHaveLength(1);
+    expect(searchPlaces(list, '  ', HOME)).toEqual([]);
+  });
+  it('tells same-named places apart by distance, nearest first', () => {
+    const found = searchPlaces(list, 'arena', HOME);
+    expect(found.map(p => p.number)).toEqual(['T1', 'T9']);
+    expect(found.map(p => p.hint)).toEqual(['5,6 km', '55,6 km']);
   });
 });

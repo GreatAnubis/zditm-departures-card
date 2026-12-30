@@ -100,3 +100,12 @@ it('previews an unquoted YAML number as the destination', async () => {
   const { el } = await make({ to: 37531 as any });
   expect(el.shadowRoot!.querySelector('.preview')!.textContent).toContain('Bliski');
 });
+
+it('lets the user hide the on-card destination field', async () => {
+  const { el, last } = await make({ to: 'T1' });
+  const box = el.shadowRoot!.querySelector('.search') as HTMLInputElement;
+  expect(box.checked).toBe(true);
+  box.checked = false;
+  box.dispatchEvent(new Event('change'));
+  expect(last().search).toBe(false);
+});

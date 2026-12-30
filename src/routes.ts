@@ -112,9 +112,10 @@ export function formatDistance(metres: number): string {
 }
 
 // Why the plan has nothing to show; undefined when it does.
-export function planMessage(plan: RoutePlan, to: string, radius: number): string | undefined {
+export function planMessage(plan: RoutePlan, to: string, radius: number, search = false): string | undefined {
   switch (plan.status) {
-    case 'no_target': return to ? `Nie znaleziono celu: ${to}` : 'Wybierz cel w ustawieniach karty';
+    case 'no_target': return to ? `Nie znaleziono celu: ${to}`
+      : search ? 'Wpisz cel w polu „Dokąd?”' : 'Wybierz cel w ustawieniach karty';
     case 'at_target': return 'Jesteś już przy celu';
     case 'no_stops': return `Brak przystanków w promieniu ${radius} m`;
     case 'no_lines': return `Brak bezpośrednich połączeń do: ${plan.targetName}`;
@@ -128,4 +129,30 @@ export function zonePosition(hass: unknown, zone: string): Position | undefined 
     ?.states?.[zone]?.attributes;
   if (typeof a?.latitude !== 'number' || typeof a?.longitude !== 'number') return undefined;
   return { latitude: a.latitude, longitude: a.longitude };
+}
+
+export interface Place { number: string; name: string; hint?: string; }
+
+// Lets people type "rodla" for "Rodła" (ł has no decomposed form, hence the extra replace).
+const fold = (s: string) =>
+  s.toLowerCase().replace(/ł/g, 'l').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+
+// Destinations matching the query: one entry per place instead of one per stop post.
+export function searchPlaces(stops: Stop[], query: string, origin?: Position, limit = 8): Place[] {
+  const q = fold(query);
+  if (!q) return [];
+  const places: Stop[] = [];
+  for (const s of stops) {
+    if (!fold(s.name).includes(q)) continue;
+    if (!places.some(p => p.name === s.name && distanceM(p, s) <= TARGET_GROUP_M)) places.push(s);
+  }
+  const far = (s: Stop) => (origin ? distanceM(origin, s) : 0);
+  const later = (s: Stop) => (fold(s.name).startsWith(q) ? 0 : 1);
+  places.sort((a, b) => later(a) - later(b) || a.name.localeCompare(b.name, 'pl') || far(a) - far(b));
+  return places.slice(0, limit).map(s => {
+    const ambiguous = places.some(p => p !== s && p.name === s.name);
+    const place: Place = { number: s.number, name: s.name };
+    if (ambiguous && origin) place.hint = `${(far(s) / 1000).toFixed(1).replace('.', ',')} km`;
+    return place;
+  });
 }

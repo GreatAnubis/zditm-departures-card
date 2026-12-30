@@ -4,3 +4,4 @@ dist/
 *.log
 demo.html
 docs/superpowers/
+__pycache__/

@@ -54,7 +54,7 @@ export interface CardConfig {
   to?: string;                  // route mode: any stop number of the destination
   from?: string;                // route mode: HA zone to start from; default zone.home
   radius?: number;              // route mode: metres around the start; default 300
-  search?: boolean;             // route mode: show the "Dokąd?" field on the card; default true
+  search?: boolean;             // route mode: show the "Skąd" and "Dokąd?" fields on the card; default true
   title?: string;               // overrides stop_name from API
   lines?: (string | number)[];  // line filter; empty/absent = all
   directions?: string[];        // direction substring filter

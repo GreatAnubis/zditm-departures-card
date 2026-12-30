@@ -309,3 +309,77 @@ describe('settings preview', () => {
     expect(text(el, '.stop')).toEqual(['Do: Inny cel']);
   });
 });
+
+describe('"Skąd" list', () => {
+  const KEY = 'zditm-departures-card:from:zone.home:T1';
+  const zone = (friendly_name: string, latitude: number) => ({ attributes: { friendly_name, latitude, longitude: 14.5 } });
+  const zones = () => ({ states: { 'zone.work': zone('Praca', 53.4035), 'zone.home': zone('Dom', 53.4) } });
+  const select = (el: ZditmDeparturesCard) => el.shadowRoot!.querySelector('select.from-zone') as HTMLSelectElement | null;
+  async function pick(el: ZditmDeparturesCard, value: string) {
+    select(el)!.value = value;
+    select(el)!.dispatchEvent(new Event('change'));
+    await settle(el);
+  }
+
+  it('offers all zones including home and starts from the configured one', async () => {
+    const el = await mount({}, zones());
+    expect([...select(el)!.options].map(o => o.textContent!.trim())).toEqual(['Dom', 'Praca']);
+    expect(select(el)!.value).toBe('zone.home');
+  });
+
+  it('recalculates from the picked zone and remembers it on this device', async () => {
+    const el = await mount({}, zones());
+    await pick(el, 'zone.work');
+    expect(text(el, '.from')).toEqual(['z: Dalszy · 170 m', 'z: Bliski · 280 m']);
+    const again = await mount({}, zones());
+    expect(select(again)!.value).toBe('zone.work');
+    expect(text(again, '.from')[0]).toBe('z: Dalszy · 170 m');
+  });
+
+  it('keeps the chosen destination when the start changes, and the other way round', async () => {
+    localStorage.setItem('zditm-departures-card:to:zone.home:T1', 'U1');
+    const el = await mount({}, zones());
+    await pick(el, 'zone.work');
+    expect(text(el, '.stop')).toEqual(['Do: Inny cel']);
+    (el.shadowRoot!.querySelector('.reset') as HTMLElement).click();
+    await settle(el);
+    expect(select(el)!.value).toBe('zone.work');
+  });
+
+  it('forgets the choice when the configured zone is picked again', async () => {
+    const el = await mount({}, zones());
+    await pick(el, 'zone.work');
+    expect(localStorage.getItem(KEY)).toBe('zone.work');
+    await pick(el, 'zone.home');
+    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(text(el, '.from')).toEqual(['z: Dalszy · 220 m', 'z: Bliski · 110 m']);
+  });
+
+  it('falls back to the configured zone when the remembered one was deleted', async () => {
+    localStorage.setItem(KEY, 'zone.gone');
+    const el = await mount({}, zones());
+    expect(select(el)!.value).toBe('zone.home');
+    expect(text(el, '.badge')).toEqual(['75', '7']);
+  });
+
+  it('ignores and preserves the remembered zone in a preview', async () => {
+    localStorage.setItem(KEY, 'zone.work');
+    const el = await mount({}, zones());
+    el.preview = true;
+    await settle(el);
+    expect(select(el)!.value).toBe('zone.home');
+    expect(text(el, '.from')[0]).toBe('z: Dalszy · 220 m');
+    await pick(el, 'zone.work');
+    await pick(el, 'zone.home');
+    expect(localStorage.getItem(KEY)).toBe('zone.work');
+    el.preview = false;
+    await settle(el);
+    expect(select(el)!.value).toBe('zone.work');
+  });
+
+  it('is absent with a single zone, when switched off and in stop mode', async () => {
+    expect(select(await mount())).toBeNull();
+    expect(select(await mount({ search: false }, zones()))).toBeNull();
+    expect(select(await mount({ to: undefined, stop: 'A1' }, zones()))).toBeNull();
+  });
+});

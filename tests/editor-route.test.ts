@@ -109,3 +109,10 @@ it('lets the user hide the on-card destination field', async () => {
   box.dispatchEvent(new Event('change'));
   expect(last().search).toBe(false);
 });
+
+it('says that the map picks the destination', async () => {
+  const label = async (config: Partial<CardConfig>) =>
+    (await make(config)).el.shadowRoot!.querySelector('.mapbtn')!.textContent;
+  expect(await label({ to: 'T1' })).toContain('Wybierz cel na mapie');
+  expect(await label({ stop: 'A1' })).toContain('Wybierz na mapie');
+});

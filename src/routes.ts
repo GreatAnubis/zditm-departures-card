@@ -156,3 +156,13 @@ export function searchPlaces(stops: Stop[], query: string, origin?: Position, li
     return place;
   });
 }
+
+export interface Zone { id: string; name: string; }
+
+export function listZones(hass: unknown): Zone[] {
+  const states = (hass as { states?: Record<string, { attributes?: Record<string, unknown> }> } | undefined)?.states ?? {};
+  return Object.keys(states)
+    .filter(id => id.startsWith('zone.') && zonePosition(hass, id))
+    .map(id => ({ id, name: String(states[id].attributes?.friendly_name ?? id) }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'pl'));
+}

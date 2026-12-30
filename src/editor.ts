@@ -6,7 +6,7 @@ import { zditmApi } from './zditm-api';
 import { loadMapResources } from './stop-map-data';
 import type { StopMapHandle } from './stop-map';
 import { DEFAULTS } from './types';
-import { planRoute, planMessage, zonePosition, formatDistance, type RoutePlan } from './routes';
+import { planRoute, planMessage, zonePosition, listZones, formatDistance, type RoutePlan } from './routes';
 
 type Source = 'stop' | 'entity' | 'route';
 
@@ -70,14 +70,6 @@ export class ZditmDeparturesCardEditor extends LitElement {
   private emitRoute(patch: Partial<CardConfig>): void {
     this.emit(patch);
     void this.loadRoutePreview();
-  }
-
-  private zones(): { id: string; name: string }[] {
-    const states = this.hass?.states ?? {};
-    return Object.keys(states)
-      .filter(id => id.startsWith('zone.'))
-      .map(id => ({ id, name: states[id].attributes?.friendly_name ?? id }))
-      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   private emit(patch: Partial<CardConfig>): void {
@@ -209,9 +201,9 @@ export class ZditmDeparturesCardEditor extends LitElement {
     const radius = this.config.radius ?? DEFAULTS.radius;
     const radii = [...new Set([100, 200, 300, 500, radius])].sort((a, b) => a - b);
     return html`
-      <label>Skąd (strefa Home Assistant)</label>
+      <label>Skąd domyślnie (strefa Home Assistant)</label>
       <select class="ctrl from" @change=${(e: Event) => this.emitRoute({ from: (e.target as HTMLSelectElement).value })}>
-        ${this.zones().map(z => html`<option value=${z.id} ?selected=${from === z.id}>${z.name}</option>`)}
+        ${listZones(this.hass).map(z => html`<option value=${z.id} ?selected=${from === z.id}>${z.name}</option>`)}
       </select>
       <label>Promień (w linii prostej)</label>
       <select class="ctrl radius" @change=${(e: Event) => this.emitRoute({ radius: Number((e.target as HTMLSelectElement).value) })}>
@@ -219,7 +211,7 @@ export class ZditmDeparturesCardEditor extends LitElement {
       </select>
       <label><input type="checkbox" class="search" .checked=${this.config.search !== false}
         @change=${(e: Event) => this.emit({ search: (e.target as HTMLInputElement).checked ? undefined : false })} />
-        Pole „Dokąd?” na karcie</label>`;
+        Pola „Skąd” i „Dokąd?” na karcie</label>`;
   }
 
   private renderRoutePreview(): TemplateResult | typeof nothing {
@@ -289,7 +281,7 @@ export class ZditmDeparturesCardEditor extends LitElement {
             a ta sama nazwa (np. „Wojska Polskiego”) jest też w Policach/Tanowie. Numer słupka znajdziesz na
             <a href="https://www.zditm.szczecin.pl/pl/pasazer/rozklady-jazdy/mapa-przystankow-i-pojazdow" target="_blank" rel="noopener noreferrer">mapie przystanków ZDiTM</a>.</div>
           <button type="button" class="ctrl mapbtn" @click=${() => void this.toggleMap()}>
-            🗺️ ${this.mapOpen ? 'Ukryj mapę' : 'Wybierz na mapie'}
+            🗺️ ${this.mapOpen ? 'Ukryj mapę' : source === 'route' ? 'Wybierz cel na mapie' : 'Wybierz na mapie'}
           </button>
           ${this.mapLoading ? html`<div class="pl muted">Ładuję mapę…</div>` : nothing}
           ${this.mapError ? html`<div class="pl muted">${this.mapError}</div>` : nothing}

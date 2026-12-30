@@ -4,7 +4,7 @@ import type { CardConfig, DisplayResponse, Departure, LineInfo, LineCategory } f
 import { DEFAULTS, DEFAULT_TRAM_LINES } from './types';
 import { zditmApi } from './zditm-api';
 import { filterDepartures, selectDepartures, isLive, departureClock, departureRelative, categorize, displayFromEntity } from './format';
-import { planRoute, mergeBoards, routesStale, planMessage, zonePosition, formatDistance, searchPlaces, type Position, type Place } from './routes';
+import { planRoute, mergeBoards, routesStale, planMessage, zonePosition, listZones, formatDistance, searchPlaces, type Position, type Place } from './routes';
 
 export class ZditmDeparturesCard extends LitElement {
   @property({ attribute: false }) public hass?: unknown;
@@ -19,6 +19,7 @@ export class ZditmDeparturesCard extends LitElement {
   @state() private notice?: string;       // route mode: why there is nothing to list
   @state() private routesOld = false;
   @state() private chosen?: string;       // route mode: destination picked on the card
+  @state() private chosenFrom?: string;   // route mode: starting zone picked on the card
   @state() private query = '';
   @state() private places: Place[] = [];
   private origin?: Position;
@@ -45,7 +46,8 @@ export class ZditmDeparturesCard extends LitElement {
     this.routesOld = false;
     this.query = '';
     this.places = [];
-    this.chosen = this.showSearch ? this.storedTarget() : undefined;
+    this.chosen = this.showSearch ? this.stored('to') : undefined;
+    this.chosenFrom = this.showSearch ? this.stored('from') : undefined;
     this.restart();
   }
 
@@ -85,23 +87,33 @@ export class ZditmDeparturesCard extends LitElement {
   private get isRoute(): boolean { return this.config?.to !== undefined; }
   private get showSearch(): boolean { return this.isRoute && this.config.search !== false; }
 
-  // The choice belongs to this device and this card's configured start and destination.
-  private get storageKey(): string {
-    return `zditm-departures-card:to:${this.config.from ?? DEFAULTS.from}:${this.config.to}`;
+  private get configuredFrom(): string { return this.config.from ?? DEFAULTS.from; }
+
+  // Choices belong to this device and this card's configured start and destination.
+  // A preview must reflect the settings being edited, so it neither reads nor changes them.
+  private storageKey(kind: 'to' | 'from'): string {
+    return `zditm-departures-card:${kind}:${this.configuredFrom}:${this.config.to}`;
   }
-  private storedTarget(): string | undefined {
-    // A preview must reflect the settings being edited, not a choice made on the dashboard.
+  private stored(kind: 'to' | 'from'): string | undefined {
     if (this.preview) return undefined;
-    try { return localStorage.getItem(this.storageKey) ?? undefined; } catch { return undefined; }
+    try { return localStorage.getItem(this.storageKey(kind)) ?? undefined; } catch { return undefined; }
+  }
+  private store(kind: 'to' | 'from', value: string | undefined): void {
+    if (this.preview) return;
+    try {
+      if (value === undefined) localStorage.removeItem(this.storageKey(kind));
+      else localStorage.setItem(this.storageKey(kind), value);
+    } catch { /* storage blocked: the choice lasts until the page is reloaded */ }
+  }
+
+  private setFrom(zone: string): void {
+    this.chosenFrom = zone === this.configuredFrom ? undefined : zone;
+    this.store('from', this.chosenFrom);
+    this.updateOrigin();
   }
 
   private setTarget(number: string | undefined): void {
-    if (!this.preview) {
-      try {
-        if (number === undefined) localStorage.removeItem(this.storageKey);
-        else localStorage.setItem(this.storageKey, number);
-      } catch { /* storage blocked: the choice lasts until the page is reloaded */ }
-    }
+    this.store('to', number);
     this.applyTarget(number);
   }
 
@@ -132,7 +144,15 @@ export class ZditmDeparturesCard extends LitElement {
 
   private renderSearch(): TemplateResult | typeof nothing {
     if (!this.showSearch) return nothing;
+    const zones = listZones(this.hass);
+    const from = this.chosenFrom ?? this.configuredFrom;
     return html`<div class="search">
+      ${zones.length > 1 ? html`<label class="field">
+        <span class="lbl">Skąd</span>
+        <select class="from-zone" @change=${(e: Event) => this.setFrom((e.target as HTMLSelectElement).value)}>
+          ${zones.map(z => html`<option value=${z.id} .selected=${z.id === from}>${z.name}</option>`)}
+        </select>
+      </label>` : nothing}
       <div class="field">
         <input class="to" type="text" placeholder="Dokąd?" aria-label="Dokąd?" autocomplete="off" .value=${this.query}
                @input=${(e: Event) => void this.onQuery(e)} @keydown=${(e: KeyboardEvent) => this.onQueryKey(e)} />
@@ -154,7 +174,9 @@ export class ZditmDeparturesCard extends LitElement {
   // React to new Home Assistant state: re-read the entity, or notice that the zone moved.
   protected willUpdate(changed: PropertyValues): void {
     if (changed.has('preview') && this.showSearch) {
-      const target = this.storedTarget();
+      const target = this.stored('to');
+      this.chosenFrom = this.stored('from');
+      this.updateOrigin();
       if (target !== this.chosen) this.applyTarget(target);
     }
     if (!changed.has('hass')) return;
@@ -174,8 +196,12 @@ export class ZditmDeparturesCard extends LitElement {
   // hass is replaced on every state change in the house, so only poll when the start really changed.
   private updateOrigin(): void {
     if (!this.hass || !this.isConnected) return;
-    const zone = this.config.from ?? DEFAULTS.from;
-    const next = zonePosition(this.hass, zone);
+    const zone = this.configuredFrom;
+    let next = this.chosenFrom === undefined ? undefined : zonePosition(this.hass, this.chosenFrom);
+    if (!next) {
+      this.chosenFrom = undefined;   // nothing picked, or the picked zone no longer exists
+      next = zonePosition(this.hass, zone);
+    }
     if (!next) {
       this.origin = undefined;
       this.pollRequest++;
@@ -356,10 +382,11 @@ export class ZditmDeparturesCard extends LitElement {
     .badge.replacement { background:#f9a825; color:#1b1b1b; }
     .dir { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .search { margin-bottom:10px; }
-    .field { display:flex; gap:6px; }
-    .to { flex:1; min-width:0; box-sizing:border-box; padding:9px 12px; font:inherit; border-radius:8px;
+    .field { display:flex; align-items:center; gap:6px; margin-bottom:6px; }
+    .lbl { font-size:.85rem; color: var(--secondary-text-color); padding:0 6px 0 2px; }
+    .to, .from-zone { flex:1; min-width:0; box-sizing:border-box; padding:9px 12px; font:inherit; border-radius:8px;
           border:1px solid var(--divider-color); background: var(--secondary-background-color); color: var(--primary-text-color); }
-    .to:focus { outline:none; border-color: var(--primary-color); }
+    .to:focus, .from-zone:focus { outline:none; border-color: var(--primary-color); }
     .reset, .place { font:inherit; color: var(--primary-text-color); background:none; border:none; cursor:pointer; }
     .place { display:block; width:100%; text-align:left; padding:9px 12px; border-bottom:1px solid var(--divider-color); }
     .place:hover, .place:focus { background: var(--secondary-background-color); }

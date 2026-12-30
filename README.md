@@ -16,6 +16,7 @@ Dane: [ZDiTM Szczecin API](https://www.zditm.szczecin.pl) (CC0).
 - 🟢 Kolory plakietek wg typu linii (tramwaj / autobus / pośpieszny / nocny / zastępczy)
 - 🔎 Wyszukiwarka przystanku w edytorze z podglądem kierunku na żywo
 - 🗺️ Wybór przystanku na interaktywnej mapie (edytor karty)
+- 🎯 **Dojazd do celu**: odjazdy z przystanków w pobliżu, które jadą bezpośrednio do wybranego miejsca
 - 🎛️ Filtr linii i kierunku, tryby `list` / `compact`, konfigurowalne odświeżanie
 - 🔌 Tryb integracji HA: czyta z encji [hass-zditm-szczecin](https://github.com/GreatAnubis/hass-zditm-szczecin) (`entity:`) — jedno źródło danych
 - 🎨 Dopasowuje się do motywu Home Assistant
@@ -39,6 +40,25 @@ mode: list           # list | compact
 count: 3             # ile odjazdów (tryb list)
 ```
 
+### Dojazd do celu
+
+Chcesz jechać np. do Areny i masz w pobliżu kilka przystanków? Karta pokaże jedną listę odjazdów, które
+jadą tam **bez przesiadki**, razem z nazwą przystanku i odległością:
+
+```yaml
+type: custom:zditm-departures-card
+to: "37531"          # dowolny słupek celu (tu: Arena Szczecin)
+from: zone.home      # strefa Home Assistant, od której liczymy
+radius: 300          # promień w metrach
+```
+
+- Odległość jest liczona w linii prostej, dojście może być dłuższe.
+- Ta sama linia i kierunek pojawia się raz, z najbliższego przystanku (karta sprawdza najwyżej 10 przystanków).
+- Widać tylko najbliższe odjazdy z tablic. Planowania na konkretną godzinę i przesiadek nie ma.
+- Przy objeździe kurs z kierunkiem spoza rozkładu może nie zostać pokazany.
+- Trasy linii pochodzą z rozkładu GTFS ZDiTM, przetwarzanego raz dziennie w tym repozytorium.
+  Położenie strefy nie opuszcza przeglądarki.
+
 ### Tryb integracji Home Assistant (encje)
 
 Jeśli masz zainstalowaną integrację [hass-zditm-szczecin](https://github.com/GreatAnubis/hass-zditm-szczecin),
@@ -55,14 +75,17 @@ count: 3             # 1, 2, 3 … lub duża wartość, aby pokazać wszystkie
 
 | Pole | Domyślnie | Opis |
 |------|-----------|------|
-| `stop` | — (wymagane, jeśli brak `entity`) | Numer słupka (tryb API) |
-| `entity` | — (wymagane, jeśli brak `stop`) | Encja sensora integracji (tryb HA) |
+| `stop` | — (wymagane, jeśli brak `entity` i `to`) | Numer słupka (tryb API) |
+| `entity` | — (wymagane, jeśli brak `stop` i `to`) | Encja sensora integracji (tryb HA) |
+| `to` | — | Numer słupka celu (tryb „Dojazd do celu”) |
+| `from` | `zone.home` | Strefa startowa (tylko z `to`) |
+| `radius` | `300` | Promień w metrach (tylko z `to`) |
 | `title` | nazwa z API | Nagłówek karty |
 | `lines` | wszystkie | Filtr linii |
 | `directions` | wszystkie | Filtr kierunku (fragment nazwy) |
 | `mode` | `list` | `list` lub `compact` |
 | `count` | `3` | Liczba odjazdów (tryb list) |
-| `refresh` | `30` | Sekundy między odświeżeniami (min 20; tylko tryb `stop`) |
+| `refresh` | `30` | Sekundy między odświeżeniami (min 20; tryby `stop` i `to`) |
 | `show_header` | `true` | Pokaż nagłówek |
 | `tram_lines` | 1–11 | Nadpisanie klasyfikacji tramwaj/autobus |
 | `flip_clock_secs` | `10` | Ile sekund pokazywać godzinę przy przełączaniu |

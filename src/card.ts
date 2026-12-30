@@ -8,6 +8,8 @@ import { planRoute, mergeBoards, routesStale, planMessage, zonePosition, formatD
 
 export class ZditmDeparturesCard extends LitElement {
   @property({ attribute: false }) public hass?: unknown;
+  // Set by Home Assistant in the card settings and while the dashboard is being edited.
+  @property({ attribute: false }) public preview = false;
   @state() private config!: CardConfig;
   @state() private data?: DisplayResponse;
   @state() private error?: string;
@@ -88,17 +90,25 @@ export class ZditmDeparturesCard extends LitElement {
     return `zditm-departures-card:to:${this.config.from ?? DEFAULTS.from}:${this.config.to}`;
   }
   private storedTarget(): string | undefined {
+    // A preview must reflect the settings being edited, not a choice made on the dashboard.
+    if (this.preview) return undefined;
     try { return localStorage.getItem(this.storageKey) ?? undefined; } catch { return undefined; }
   }
 
   private setTarget(number: string | undefined): void {
+    if (!this.preview) {
+      try {
+        if (number === undefined) localStorage.removeItem(this.storageKey);
+        else localStorage.setItem(this.storageKey, number);
+      } catch { /* storage blocked: the choice lasts until the page is reloaded */ }
+    }
+    this.applyTarget(number);
+  }
+
+  private applyTarget(number: string | undefined): void {
     this.chosen = number;
     this.query = '';
     this.places = [];
-    try {
-      if (number === undefined) localStorage.removeItem(this.storageKey);
-      else localStorage.setItem(this.storageKey, number);
-    } catch { /* storage blocked: the choice lasts until the page is reloaded */ }
     if (!this.origin) return;
     this.data = undefined;
     this.error = undefined;
@@ -143,6 +153,10 @@ export class ZditmDeparturesCard extends LitElement {
 
   // React to new Home Assistant state: re-read the entity, or notice that the zone moved.
   protected willUpdate(changed: PropertyValues): void {
+    if (changed.has('preview') && this.showSearch) {
+      const target = this.storedTarget();
+      if (target !== this.chosen) this.applyTarget(target);
+    }
     if (!changed.has('hass')) return;
     if (this.isRoute) this.updateOrigin();
     else if (this.config?.entity && changed.has('hass')) this.readEntity();

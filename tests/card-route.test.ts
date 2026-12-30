@@ -262,3 +262,50 @@ describe('"Dokąd?" field', () => {
 it('shows no empty heading before a destination is chosen', async () => {
   expect(text(await mount({ to: '' }), '.head')).toEqual([]);
 });
+
+describe('settings preview', () => {
+  const KEY = 'zditm-departures-card:to:zone.home:T1';
+  async function mountPreview() {
+    const el = document.createElement('zditm-card-test') as ZditmDeparturesCard;
+    el.setConfig({ type: 'x', to: 'T1' });
+    el.hass = hass();
+    el.preview = true;
+    document.body.appendChild(el);
+    await settle(el);
+    return el;
+  }
+
+  it('shows the configured destination, not the one remembered on this device', async () => {
+    localStorage.setItem(KEY, 'U1');
+    expect(text(await mountPreview(), '.stop')).toEqual(['Do: Arena Szczecin']);
+    expect(localStorage.getItem(KEY)).toBe('U1');
+  });
+
+  it('lets the field be tried without changing the remembered destination', async () => {
+    localStorage.setItem(KEY, 'A1');
+    const el = await mountPreview();
+    const input = el.shadowRoot!.querySelector('input.to') as HTMLInputElement;
+    input.value = 'inny';
+    input.dispatchEvent(new Event('input'));
+    await settle(el);
+    (el.shadowRoot!.querySelector('.place') as HTMLElement).click();
+    await settle(el);
+    expect(text(el, '.stop')).toEqual(['Do: Inny cel']);
+    expect(localStorage.getItem(KEY)).toBe('A1');
+    (el.shadowRoot!.querySelector('.reset') as HTMLElement).click();
+    await settle(el);
+    expect(localStorage.getItem(KEY)).toBe('A1');
+  });
+
+  it('switches with dashboard edit mode and back', async () => {
+    localStorage.setItem(KEY, 'U1');
+    const el = await mount();
+    expect(text(el, '.stop')).toEqual(['Do: Inny cel']);
+    el.preview = true;
+    await settle(el);
+    expect(text(el, '.stop')).toEqual(['Do: Arena Szczecin']);
+    el.preview = false;
+    await settle(el);
+    expect(text(el, '.stop')).toEqual(['Do: Inny cel']);
+  });
+});

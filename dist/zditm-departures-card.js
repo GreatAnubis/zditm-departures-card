@@ -904,6 +904,7 @@ var __decorateClass$1 = (decorators, target, key, kind) => {
 const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
   constructor() {
     super(...arguments);
+    this.preview = false;
     this.stale = false;
     this.phase = "clock";
     this.routesOld = false;
@@ -976,6 +977,7 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
     return `zditm-departures-card:to:${this.config.from ?? DEFAULTS.from}:${this.config.to}`;
   }
   storedTarget() {
+    if (this.preview) return void 0;
     try {
       return localStorage.getItem(this.storageKey) ?? void 0;
     } catch {
@@ -983,14 +985,19 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
     }
   }
   setTarget(number) {
+    if (!this.preview) {
+      try {
+        if (number === void 0) localStorage.removeItem(this.storageKey);
+        else localStorage.setItem(this.storageKey, number);
+      } catch {
+      }
+    }
+    this.applyTarget(number);
+  }
+  applyTarget(number) {
     this.chosen = number;
     this.query = "";
     this.places = [];
-    try {
-      if (number === void 0) localStorage.removeItem(this.storageKey);
-      else localStorage.setItem(this.storageKey, number);
-    } catch {
-    }
     if (!this.origin) return;
     this.data = void 0;
     this.error = void 0;
@@ -1034,6 +1041,10 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
   }
   // React to new Home Assistant state: re-read the entity, or notice that the zone moved.
   willUpdate(changed) {
+    if (changed.has("preview") && this.showSearch) {
+      const target = this.storedTarget();
+      if (target !== this.chosen) this.applyTarget(target);
+    }
     if (!changed.has("hass")) return;
     if (this.isRoute) this.updateOrigin();
     else if (this.config?.entity && changed.has("hass")) this.readEntity();
@@ -1250,6 +1261,9 @@ let ZditmDeparturesCard = _ZditmDeparturesCard;
 __decorateClass$1([
   n$2({ attribute: false })
 ], ZditmDeparturesCard.prototype, "hass");
+__decorateClass$1([
+  n$2({ attribute: false })
+], ZditmDeparturesCard.prototype, "preview");
 __decorateClass$1([
   r$2()
 ], ZditmDeparturesCard.prototype, "config");
@@ -1789,7 +1803,7 @@ window.customCards.push({
   preview: true,
   documentationURL: "https://github.com/GreatAnubis/zditm-departures-card"
 });
-console.info("%c ZDITM-DEPARTURES-CARD %c 0.4.1 ", "background:#1565c0;color:#fff", "background:#333;color:#fff");
+console.info("%c ZDITM-DEPARTURES-CARD %c 0.4.2 ", "background:#1565c0;color:#fff", "background:#333;color:#fff");
 var commonjsGlobal = typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : typeof global !== "undefined" ? global : typeof self !== "undefined" ? self : {};
 function getDefaultExportFromCjs(x2) {
   return x2 && x2.__esModule && Object.prototype.hasOwnProperty.call(x2, "default") ? x2["default"] : x2;

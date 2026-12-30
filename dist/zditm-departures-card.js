@@ -854,10 +854,10 @@ function routesStale(file, now) {
 function formatDistance(metres) {
   return `${Math.round(metres / 10) * 10} m`;
 }
-function planMessage(plan, to, radius) {
+function planMessage(plan, to, radius, search = false) {
   switch (plan.status) {
     case "no_target":
-      return to ? `Nie znaleziono celu: ${to}` : "Wybierz cel w ustawieniach karty";
+      return to ? `Nie znaleziono celu: ${to}` : search ? "Wpisz cel w polu „Dokąd?”" : "Wybierz cel w ustawieniach karty";
     case "at_target":
       return "Jesteś już przy celu";
     case "no_stops":
@@ -872,6 +872,25 @@ function zonePosition(hass, zone) {
   const a2 = hass?.states?.[zone]?.attributes;
   if (typeof a2?.latitude !== "number" || typeof a2?.longitude !== "number") return void 0;
   return { latitude: a2.latitude, longitude: a2.longitude };
+}
+const fold = (s2) => s2.toLowerCase().replace(/ł/g, "l").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+function searchPlaces(stops, query, origin, limit = 8) {
+  const q = fold(query);
+  if (!q) return [];
+  const places = [];
+  for (const s2 of stops) {
+    if (!fold(s2.name).includes(q)) continue;
+    if (!places.some((p2) => p2.name === s2.name && distanceM(p2, s2) <= TARGET_GROUP_M)) places.push(s2);
+  }
+  const far = (s2) => origin ? distanceM(origin, s2) : 0;
+  const later = (s2) => fold(s2.name).startsWith(q) ? 0 : 1;
+  places.sort((a2, b2) => later(a2) - later(b2) || a2.name.localeCompare(b2.name, "pl") || far(a2) - far(b2));
+  return places.slice(0, limit).map((s2) => {
+    const ambiguous = places.some((p2) => p2 !== s2 && p2.name === s2.name);
+    const place = { number: s2.number, name: s2.name };
+    if (ambiguous && origin) place.hint = `${(far(s2) / 1e3).toFixed(1).replace(".", ",")} km`;
+    return place;
+  });
 }
 var __defProp$1 = Object.defineProperty;
 var __decorateClass$1 = (decorators, target, key, kind) => {
@@ -888,6 +907,8 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
     this.stale = false;
     this.phase = "clock";
     this.routesOld = false;
+    this.query = "";
+    this.places = [];
     this.pollRequest = 0;
   }
   static getConfigElement() {
@@ -904,6 +925,9 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
     this.config = config.to === void 0 ? config : { ...config, to: String(config.to ?? "") };
     this.notice = void 0;
     this.routesOld = false;
+    this.query = "";
+    this.places = [];
+    this.chosen = this.showSearch ? this.storedTarget() : void 0;
     this.restart();
   }
   getCardSize() {
@@ -943,6 +967,67 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
   }
   get isRoute() {
     return this.config?.to !== void 0;
+  }
+  get showSearch() {
+    return this.isRoute && this.config.search !== false;
+  }
+  // The choice belongs to this device and this card's configured start and destination.
+  get storageKey() {
+    return `zditm-departures-card:to:${this.config.from ?? DEFAULTS.from}:${this.config.to}`;
+  }
+  storedTarget() {
+    try {
+      return localStorage.getItem(this.storageKey) ?? void 0;
+    } catch {
+      return void 0;
+    }
+  }
+  setTarget(number) {
+    this.chosen = number;
+    this.query = "";
+    this.places = [];
+    try {
+      if (number === void 0) localStorage.removeItem(this.storageKey);
+      else localStorage.setItem(this.storageKey, number);
+    } catch {
+    }
+    if (!this.origin) return;
+    this.data = void 0;
+    this.error = void 0;
+    this.notice = void 0;
+    void this.pollRoute();
+  }
+  async onQuery(e2) {
+    const query = e2.target.value;
+    this.query = query;
+    try {
+      const stops = await zditmApi.fetchStops();
+      if (query === this.query) this.places = searchPlaces(stops, query, this.origin);
+    } catch {
+    }
+  }
+  onQueryKey(e2) {
+    if (e2.key === "Enter" && this.places.length) this.setTarget(this.places[0].number);
+    if (e2.key === "Escape") {
+      this.query = "";
+      this.places = [];
+    }
+  }
+  renderSearch() {
+    if (!this.showSearch) return A;
+    return b`<div class="search">
+      <div class="field">
+        <input class="to" type="text" placeholder="Dokąd?" aria-label="Dokąd?" autocomplete="off" .value=${this.query}
+               @input=${(e2) => void this.onQuery(e2)} @keydown=${(e2) => this.onQueryKey(e2)} />
+        ${this.chosen !== void 0 && this.config.to ? b`
+          <button type="button" class="reset" title="Wróć do celu z ustawień karty"
+                  @click=${() => this.setTarget(void 0)}>✕</button>` : A}
+      </div>
+      ${this.places.map((p2) => b`
+        <button type="button" class="place" @click=${() => this.setTarget(p2.number)}>
+          ${p2.name}${p2.hint ? b` <span class="hint">${p2.hint}</span>` : A}</button>`)}
+      ${this.query.trim() && !this.places.length ? b`<div class="msg">Nie znaleziono przystanku</div>` : A}
+    </div>`;
   }
   get refreshMs() {
     return Math.max(DEFAULTS.minRefresh, this.config.refresh ?? DEFAULTS.refresh) * 1e3;
@@ -990,7 +1075,7 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
     if (!this.origin) return;
     const request = ++this.pollRequest;
     const origin = this.origin;
-    const to = this.config.to ?? "";
+    const to = this.chosen ?? this.config.to ?? "";
     const radius = this.config.radius ?? DEFAULTS.radius;
     try {
       const [stops, routes] = await Promise.all([zditmApi.fetchStops(), zditmApi.fetchRoutes()]);
@@ -1005,7 +1090,7 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
       });
       if (failure && !boards.size) throw failure.reason;
       this.data = mergeBoards(plan, boards, /* @__PURE__ */ new Date());
-      this.notice = planMessage(plan, to, radius);
+      this.notice = planMessage(plan, to, radius, this.showSearch);
       this.routesOld = routesStale(routes, Date.now());
       this.stale = failure !== void 0;
       this.error = void 0;
@@ -1070,18 +1155,19 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
     return this.phase === "clock" ? departureClock(d2, now) : departureRelative(d2, now);
   }
   render() {
-    if (this.error) return b`<ha-card><div class="msg error">${this.error}</div></ha-card>`;
-    if (!this.data) return b`<ha-card><div class="msg">Ładowanie…</div></ha-card>`;
+    if (this.error) return b`<ha-card>${this.renderSearch()}<div class="msg error">${this.error}</div></ha-card>`;
+    if (!this.data) return b`<ha-card>${this.renderSearch()}<div class="msg">Ładowanie…</div></ha-card>`;
     const cfg = this.config;
     const tramLines = (cfg.tram_lines ?? DEFAULT_TRAM_LINES).map(String);
     const filtered = filterDepartures(this.data.departures, { lines: cfg.lines, directions: cfg.directions });
     const mode = cfg.mode ?? DEFAULTS.mode;
     const shown = selectDepartures(filtered, mode, cfg.count ?? DEFAULTS.count);
-    const title = cfg.title ?? this.data.stop_name;
+    const title = (this.chosen === void 0 ? cfg.title : void 0) ?? this.data.stop_name;
     const showHeader = cfg.show_header ?? DEFAULTS.show_header;
     const now = /* @__PURE__ */ new Date();
     return b`
       <ha-card>
+        ${this.renderSearch()}
         ${showHeader ? b`<div class="head">
           <span class="stop">${title}</span>
           ${this.stale ? b`<span class="stale" title="Dane nieaktualne">⚠ nieaktualne</span>` : A}
@@ -1139,6 +1225,15 @@ _ZditmDeparturesCard.styles = i$4`
     .badge.night { background:#37474f; }
     .badge.replacement { background:#f9a825; color:#1b1b1b; }
     .dir { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .search { margin-bottom:10px; }
+    .field { display:flex; gap:6px; }
+    .to { flex:1; min-width:0; box-sizing:border-box; padding:9px 12px; font:inherit; border-radius:8px;
+          border:1px solid var(--divider-color); background: var(--secondary-background-color); color: var(--primary-text-color); }
+    .to:focus { outline:none; border-color: var(--primary-color); }
+    .reset, .place { font:inherit; color: var(--primary-text-color); background:none; border:none; cursor:pointer; }
+    .place { display:block; width:100%; text-align:left; padding:9px 12px; border-bottom:1px solid var(--divider-color); }
+    .place:hover, .place:focus { background: var(--secondary-background-color); }
+    .hint { font-size:.8rem; color: var(--secondary-text-color); }
     .from { overflow:hidden; text-overflow:ellipsis; font-size:.8rem; color: var(--secondary-text-color); }
     .old { font-size:.78rem; color: var(--warning-color, #e0a030); margin-bottom:6px; }
     .when { font-weight:600; text-align:right; white-space:nowrap; }
@@ -1179,6 +1274,15 @@ __decorateClass$1([
 __decorateClass$1([
   r$2()
 ], ZditmDeparturesCard.prototype, "routesOld");
+__decorateClass$1([
+  r$2()
+], ZditmDeparturesCard.prototype, "chosen");
+__decorateClass$1([
+  r$2()
+], ZditmDeparturesCard.prototype, "query");
+__decorateClass$1([
+  r$2()
+], ZditmDeparturesCard.prototype, "places");
 /**
  * @license
  * Copyright 2020 Google LLC
@@ -1486,7 +1590,7 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
   }
   onSource(e2) {
     const source = e2.target.value;
-    const noRoute = { to: void 0, from: void 0, radius: void 0 };
+    const noRoute = { search: void 0, to: void 0, from: void 0, radius: void 0 };
     this.closeMap();
     this.query = "";
     this.results = [];
@@ -1511,7 +1615,10 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
       <label>Promień (w linii prostej)</label>
       <select class="ctrl radius" @change=${(e2) => this.emitRoute({ radius: Number(e2.target.value) })}>
         ${radii.map((r2) => b`<option value=${r2} ?selected=${radius === r2}>${r2} m</option>`)}
-      </select>`;
+      </select>
+      <label><input type="checkbox" class="search" .checked=${this.config.search !== false}
+        @change=${(e2) => this.emit({ search: e2.target.checked ? void 0 : false })} />
+        Pole „Dokąd?” na karcie</label>`;
   }
   renderRoutePreview() {
     if (!this.config.to) return A;
@@ -1559,7 +1666,7 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
             </select>` : b`
             <div class="pl muted">Brak encji integracji ZDiTM. Zainstaluj integrację hass-zditm-szczecin i dodaj przystanek.</div>`}
         ` : b`
-          <label>${source === "route" ? "Cel (przystanek) *" : "Przystanek *"}</label>
+          <label>${source === "route" ? "Cel domyślny (przystanek)" : "Przystanek *"}</label>
           <input class="ctrl" .value=${this.query} placeholder="Szukaj po nazwie…"
                  @input=${(e2) => void this.onSearch(e2)} />
           ${this.results.length ? b`<div class="results">
@@ -1682,7 +1789,7 @@ window.customCards.push({
   preview: true,
   documentationURL: "https://github.com/GreatAnubis/zditm-departures-card"
 });
-console.info("%c ZDITM-DEPARTURES-CARD %c 0.3.0 ", "background:#1565c0;color:#fff", "background:#333;color:#fff");
+console.info("%c ZDITM-DEPARTURES-CARD %c 0.4.0 ", "background:#1565c0;color:#fff", "background:#333;color:#fff");
 var commonjsGlobal = typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : typeof global !== "undefined" ? global : typeof self !== "undefined" ? self : {};
 function getDefaultExportFromCjs(x2) {
   return x2 && x2.__esModule && Object.prototype.hasOwnProperty.call(x2, "default") ? x2["default"] : x2;

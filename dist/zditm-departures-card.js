@@ -840,7 +840,7 @@ function mergeBoards(plan, boards, now) {
   const order = (d2) => minutesUntil(d2, now) ?? Number.MAX_SAFE_INTEGER;
   departures.sort((a2, b2) => order(a2) - order(b2));
   return {
-    stop_name: `Do: ${plan.targetName}`,
+    stop_name: plan.targetName ? `Do: ${plan.targetName}` : "",
     stop_number: "",
     departures,
     message: messages.size ? [...messages].join(" · ") : null,
@@ -1168,7 +1168,7 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
     return b`
       <ha-card>
         ${this.renderSearch()}
-        ${showHeader ? b`<div class="head">
+        ${showHeader && (title || this.stale) ? b`<div class="head">
           <span class="stop">${title}</span>
           ${this.stale ? b`<span class="stale" title="Dane nieaktualne">⚠ nieaktualne</span>` : A}
         </div>` : A}

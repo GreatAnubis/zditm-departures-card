@@ -55,3 +55,12 @@ describe('mountStopMap', () => {
     expect(map.remove).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('map tiles', () => {
+  it('identifies the page to OpenStreetMap even though Home Assistant sends no-referrer', () => {
+    mountStopMap(document.createElement('div'), [], { onPick: () => {} });
+    const [url, options] = (L.tileLayer as any).mock.calls.slice(-1)[0];
+    expect(url).toBe('https://tile.openstreetmap.org/{z}/{x}/{y}.png');
+    expect(options.referrerPolicy).toBe('strict-origin-when-cross-origin');
+  });
+});

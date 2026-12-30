@@ -34,8 +34,11 @@ export function mountStopMap(container: HTMLElement, stops: Stop[], opts: StopMa
   const view = initialView(data, opts.selectedNumber);
 
   const map = L.map(container).setView(view.center, view.zoom);
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  // Home Assistant sends Referrer-Policy: no-referrer, but OpenStreetMap blocks tile requests
+  // that do not say which site they come from. Only the origin is sent, not the full address.
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors', maxZoom: 19,
+    referrerPolicy: 'strict-origin-when-cross-origin',
   }).addTo(map);
 
   const renderer = L.canvas();

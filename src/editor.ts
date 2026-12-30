@@ -39,6 +39,8 @@ export class ZditmDeparturesCardEditor extends LitElement {
 
   public setConfig(config: CardConfig): void {
     this.config = { ...config };
+    // YAML turns an unquoted stop number into a number, while the API uses strings.
+    if (config.to !== undefined) this.config.to = String(config.to ?? '');
     if (this.source === 'route') void this.loadRoutePreview();
     else if (config.stop) void this.loadPreview(config.stop);
   }

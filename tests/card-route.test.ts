@@ -143,3 +143,50 @@ describe('route mode refresh', () => {
     expect(api.fetchDisplay.mock.calls[0][1]).toBeLessThan(30000);
   });
 });
+
+describe('review regressions', () => {
+  it('ignores a slow stop-mode answer after switching to a destination', async () => {
+    let release!: (v: unknown) => void;
+    api.fetchDisplay.mockImplementationOnce(() => new Promise(r => { release = r; }));
+    const el = await mount({ to: undefined, stop: 'A1' });
+    el.setConfig({ type: 'x', to: 'T1' });
+    await settle(el);
+    release(board('99', 'Gdzie indziej', 1));
+    await settle(el);
+    expect(text(el, '.badge')).toEqual(['75', '7']);
+  });
+
+  it('does not keep route departures when switching to a stop that fails', async () => {
+    const el = await mount();
+    api.fetchDisplay.mockRejectedValue(new Error('HTTP 500'));
+    el.setConfig({ type: 'x', stop: 'A1' });
+    await settle(el);
+    expect(text(el)[0]).toContain('HTTP 500');
+  });
+
+  it('accepts an unquoted YAML number as the destination', async () => {
+    api.fetchStops.mockResolvedValue(STOPS.map(s => s.number === 'T1' ? { ...s, number: '37531' } : s));
+    api.fetchRoutes.mockResolvedValue(routes([['7', 'Tam', ['A1', '37531']]]));
+    expect(text(await mount({ to: 37531 as any }), '.badge')).toEqual(['7']);
+  });
+
+  it('drops old departures when the zone moves and the next poll fails', async () => {
+    const el = await mount();
+    api.fetchDisplay.mockRejectedValue(new Error('HTTP 500'));
+    el.hass = hass(53.4005);
+    await settle(el);
+    expect(text(el, '.badge')).toEqual([]);
+    expect(text(el)[0]).toContain('HTTP 500');
+  });
+
+  it('replaces the missing-zone message once the zone is back', async () => {
+    const el = await mount();
+    el.hass = { states: {} };
+    await settle(el);
+    expect(text(el)[0]).toContain('Brak strefy: zone.home');
+    api.fetchDisplay.mockRejectedValue(new Error('HTTP 500'));
+    el.hass = hass();
+    await settle(el);
+    expect(text(el)[0]).toContain('HTTP 500');
+  });
+});

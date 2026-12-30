@@ -17,7 +17,7 @@ export class ZditmDeparturesCard extends LitElement {
   @state() private notice?: string;       // route mode: why there is nothing to list
   @state() private routesOld = false;
   private origin?: Position;
-  private routeRequest = 0;               // discards answers for an outdated config
+  private pollRequest = 0;               // discards answers for an outdated config
   private timer?: number;
   private flipTimer?: number;
 
@@ -32,7 +32,10 @@ export class ZditmDeparturesCard extends LitElement {
     if (!config.stop && !config.entity && config.to === undefined) {
       throw new Error('Podaj numer przystanku (stop), encję integracji (entity) lub cel (to).');
     }
-    this.config = config;
+    // Departures from route mode must not linger under another source.
+    if (this.isRoute) this.data = undefined;
+    // YAML turns an unquoted stop number into a number, while the API uses strings.
+    this.config = config.to === undefined ? config : { ...config, to: String(config.to ?? '') };
     this.notice = undefined;
     this.routesOld = false;
     this.restart();
@@ -99,18 +102,21 @@ export class ZditmDeparturesCard extends LitElement {
     const next = zonePosition(this.hass, zone);
     if (!next) {
       this.origin = undefined;
-      this.routeRequest++;
+      this.pollRequest++;
+      this.data = undefined;
       this.error = `Brak strefy: ${zone}`;
       return;
     }
     if (this.origin?.latitude === next.latitude && this.origin.longitude === next.longitude) return;
     this.origin = next;
+    this.data = undefined;
+    this.error = undefined;
     void this.pollRoute();
   }
 
   private async pollRoute(): Promise<void> {
     if (!this.origin) return;
-    const request = ++this.routeRequest;
+    const request = ++this.pollRequest;
     const origin = this.origin;
     const to = this.config.to ?? '';
     const radius = this.config.radius ?? DEFAULTS.radius;
@@ -119,7 +125,7 @@ export class ZditmDeparturesCard extends LitElement {
       const plan = planRoute(stops, routes.patterns, origin, radius, to);
       // Slightly below the polling interval: otherwise every other poll would hit the cache.
       const results = await Promise.allSettled(plan.stops.map(s => zditmApi.fetchDisplay(s.number, this.refreshMs - 5000)));
-      if (request !== this.routeRequest) return;
+      if (request !== this.pollRequest) return;
 
       const boards = new Map<string, DisplayResponse>();
       let failure: PromiseRejectedResult | undefined;
@@ -135,7 +141,7 @@ export class ZditmDeparturesCard extends LitElement {
       this.stale = failure !== undefined;
       this.error = undefined;
     } catch (e) {
-      if (request === this.routeRequest) this.pollFailed(e);
+      if (request === this.pollRequest) this.pollFailed(e);
     }
   }
 
@@ -145,7 +151,7 @@ export class ZditmDeparturesCard extends LitElement {
   }
 
   private stop(): void {
-    this.routeRequest++;
+    this.pollRequest++;
     if (this.timer) { clearInterval(this.timer); this.timer = undefined; }
     this.stopFlip();
   }
@@ -177,12 +183,15 @@ export class ZditmDeparturesCard extends LitElement {
   }
 
   private async poll(): Promise<void> {
+    const request = ++this.pollRequest;
     try {
-      this.data = await zditmApi.fetchDisplay(this.config.stop!, this.refreshMs);
+      const data = await zditmApi.fetchDisplay(this.config.stop!, this.refreshMs);
+      if (request !== this.pollRequest) return;
+      this.data = data;
       this.error = undefined;
       this.stale = false;
     } catch (e) {
-      this.pollFailed(e);
+      if (request === this.pollRequest) this.pollFailed(e);
     }
   }
 

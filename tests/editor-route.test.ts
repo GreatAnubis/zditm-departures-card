@@ -92,3 +92,11 @@ it('loads the preview when hass arrives after the config', async () => {
   await el.updateComplete; await flush(); await el.updateComplete;
   expect(el.shadowRoot!.querySelector('.preview')!.textContent).toContain('Bliski');
 });
+
+it('previews an unquoted YAML number as the destination', async () => {
+  api.fetchStops.mockResolvedValue([
+    { id: 1, number: 'A1', name: 'Bliski', latitude: 53.401, longitude: 14.5 }, { ...T1, number: '37531' }]);
+  api.fetchRoutes.mockResolvedValue({ version: 1, generated_at: '', patterns: [['7', 'Tam', ['A1', '37531']]] });
+  const { el } = await make({ to: 37531 as any });
+  expect(el.shadowRoot!.querySelector('.preview')!.textContent).toContain('Bliski');
+});

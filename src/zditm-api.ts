@@ -1,12 +1,18 @@
-import type { DisplayResponse, Stop, LineInfo } from './types';
+import type { DisplayResponse, Stop, LineInfo, RoutesFile } from './types';
 
 const BASE = 'https://www.zditm.szczecin.pl/api/v1';
+const ROUTES_URL = 'https://raw.githubusercontent.com/GreatAnubis/zditm-departures-card/data/routes.json';
+const ROUTES_TTL_MS = 6 * 3600_000;
 
 export class StopNotFoundError extends Error {
   constructor(stop: string) { super(`Nie znaleziono przystanku ${stop}`); this.name = 'StopNotFoundError'; }
 }
 export class RateLimitError extends Error {
   constructor(public retryAfterMs: number) { super('Przekroczono limit zapytań — spróbuj za chwilę'); this.name = 'RateLimitError'; }
+}
+
+export class RoutesUnavailableError extends Error {
+  constructor() { super('Brak danych o trasach — spróbuj później'); this.name = 'RoutesUnavailableError'; }
 }
 
 export interface ApiOptions {
@@ -87,6 +93,31 @@ export class ZditmApi {
       return body.data;
     })().finally(() => { this.linesInflight = undefined; });
     return this.linesInflight;
+  }
+
+  private routesCache?: { data: RoutesFile; ts: number };
+  private routesInflight?: Promise<RoutesFile>;
+
+  // Which stops each line serves; the live board alone does not say where a line goes.
+  async fetchRoutes(): Promise<RoutesFile> {
+    const cached = this.routesCache;
+    if (cached && this.now() - cached.ts < ROUTES_TTL_MS) return cached.data;
+    if (this.routesInflight) return this.routesInflight;
+    this.routesInflight = (async () => {
+      try {
+        const res = await this.fetchFn(ROUTES_URL);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as RoutesFile;
+        if (data?.version !== 1 || !Array.isArray(data.patterns)) throw new Error('Unknown routes format');
+        this.routesCache = { data, ts: this.now() };
+        return data;
+      } catch {
+        // An older copy is still useful; the card warns when it gets too old.
+        if (cached) return cached.data;
+        throw new RoutesUnavailableError();
+      }
+    })().finally(() => { this.routesInflight = undefined; });
+    return this.routesInflight;
   }
 
   async searchStops(query: string, limit = 25): Promise<Stop[]> {

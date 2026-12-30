@@ -106,19 +106,20 @@ export function departureClock(dep: Departure, now: Date): string {
   return '—';
 }
 
-// Relative "za X min" / "teraz". For scheduled departures: parse HH:MM and diff from now (handles day rollover).
+// Minutes to departure; null when the time is missing or unreadable. For scheduled departures: parse HH:MM and diff from now (handles day rollover).
+export function minutesUntil(dep: Departure, now: Date): number | null {
+  if (dep.time_real !== null) return dep.time_real;
+  const m = /^(\d{1,2}):(\d{2})$/.exec(dep.time_scheduled?.trim() ?? '');
+  if (!m) return null;
+  const target = new Date(now);
+  target.setHours(Number(m[1]), Number(m[2]), 0, 0);
+  if (target.getTime() < now.getTime() - 60000) target.setDate(target.getDate() + 1);
+  return Math.max(0, Math.round((target.getTime() - now.getTime()) / 60000));
+}
+
+// Relative "za X min" / "teraz".
 export function departureRelative(dep: Departure, now: Date): string {
-  if (dep.time_real !== null) {
-    return dep.time_real === 0 ? 'teraz' : `za ${dep.time_real} min`;
-  }
-  if (dep.time_scheduled) {
-    const m = /^(\d{1,2}):(\d{2})$/.exec(dep.time_scheduled.trim());
-    if (!m) return dep.time_scheduled;
-    const target = new Date(now);
-    target.setHours(Number(m[1]), Number(m[2]), 0, 0);
-    if (target.getTime() < now.getTime() - 60000) target.setDate(target.getDate() + 1);
-    const diff = Math.round((target.getTime() - now.getTime()) / 60000);
-    return diff <= 0 ? 'teraz' : `za ${diff} min`;
-  }
-  return '—';
+  const minutes = minutesUntil(dep, now);
+  if (minutes === null) return dep.time_scheduled || '—';
+  return minutes === 0 ? 'teraz' : `za ${minutes} min`;
 }

@@ -111,3 +111,38 @@ describe('ZditmApi.fetchLines', () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('fetchRoutes', () => {
+  const file = { version: 1, generated_at: '2026-12-30T00:00:00Z', patterns: [['7', 'Tam', ['A', 'B']]] };
+  const ok = () => Promise.resolve(new Response(JSON.stringify(file)));
+  const HOUR = 3600_000;
+
+  it('shares a request, caches for 6 h and then refreshes', async () => {
+    let t = 0;
+    const fetchFn = vi.fn(ok);
+    const api = new ZditmApi({ fetchFn: fetchFn as any, now: () => t });
+    await Promise.all([api.fetchRoutes(), api.fetchRoutes()]);
+    t = 5 * HOUR; await api.fetchRoutes();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    t = 7 * HOUR; expect(await api.fetchRoutes()).toEqual(file);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the old copy when a refresh fails', async () => {
+    let t = 0;
+    const fetchFn = vi.fn().mockImplementationOnce(ok).mockRejectedValue(new Error('net'));
+    const api = new ZditmApi({ fetchFn: fetchFn as any, now: () => t });
+    await api.fetchRoutes();
+    t = 7 * HOUR;
+    expect(await api.fetchRoutes()).toEqual(file);
+  });
+
+  it.each([
+    ['network error', () => Promise.reject(new Error('net'))],
+    ['HTTP error', () => Promise.resolve(new Response('', { status: 404 }))],
+    ['wrong format', () => Promise.resolve(new Response('{"version":2,"patterns":[]}'))],
+  ])('throws a clear error without a copy: %s', async (_n, fetchFn) => {
+    const api = new ZditmApi({ fetchFn: fetchFn as any });
+    await expect(api.fetchRoutes()).rejects.toThrow('Brak danych o trasach — spróbuj później');
+  });
+});

@@ -563,12 +563,16 @@ const DEFAULTS = {
   count: 3,
   refresh: 30,
   minRefresh: 20,
+  from: "zone.home",
+  radius: 300,
   show_header: true,
   flipClockSecs: 10,
   flipRelSecs: 5
 };
 const DEFAULT_TRAM_LINES = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"];
 const BASE = "https://www.zditm.szczecin.pl/api/v1";
+const ROUTES_URL = "https://raw.githubusercontent.com/GreatAnubis/zditm-departures-card/data/routes.json";
+const ROUTES_TTL_MS = 6 * 36e5;
 class StopNotFoundError extends Error {
   constructor(stop) {
     super(`Nie znaleziono przystanku ${stop}`);
@@ -580,6 +584,12 @@ class RateLimitError extends Error {
     super("Przekroczono limit zapytań — spróbuj za chwilę");
     this.retryAfterMs = retryAfterMs;
     this.name = "RateLimitError";
+  }
+}
+class RoutesUnavailableError extends Error {
+  constructor() {
+    super("Brak danych o trasach — spróbuj później");
+    this.name = "RoutesUnavailableError";
   }
 }
 class ZditmApi {
@@ -650,6 +660,28 @@ class ZditmApi {
       this.linesInflight = void 0;
     });
     return this.linesInflight;
+  }
+  // Which stops each line serves; the live board alone does not say where a line goes.
+  async fetchRoutes() {
+    const cached = this.routesCache;
+    if (cached && this.now() - cached.ts < ROUTES_TTL_MS) return cached.data;
+    if (this.routesInflight) return this.routesInflight;
+    this.routesInflight = (async () => {
+      try {
+        const res = await this.fetchFn(ROUTES_URL);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (data?.version !== 1 || !Array.isArray(data.patterns)) throw new Error("Unknown routes format");
+        this.routesCache = { data, ts: this.now() };
+        return data;
+      } catch {
+        if (cached) return cached.data;
+        throw new RoutesUnavailableError();
+      }
+    })().finally(() => {
+      this.routesInflight = void 0;
+    });
+    return this.routesInflight;
   }
   async searchStops(query, limit = 25) {
     const q = query.trim().toLowerCase();
@@ -722,20 +754,124 @@ function departureClock(dep, now) {
   if (dep.time_scheduled) return dep.time_scheduled;
   return "—";
 }
+function minutesUntil(dep, now) {
+  if (dep.time_real !== null) return dep.time_real;
+  const m2 = /^(\d{1,2}):(\d{2})$/.exec(dep.time_scheduled?.trim() ?? "");
+  if (!m2) return null;
+  const target = new Date(now);
+  target.setHours(Number(m2[1]), Number(m2[2]), 0, 0);
+  if (target.getTime() < now.getTime() - 6e4) target.setDate(target.getDate() + 1);
+  return Math.max(0, Math.round((target.getTime() - now.getTime()) / 6e4));
+}
 function departureRelative(dep, now) {
-  if (dep.time_real !== null) {
-    return dep.time_real === 0 ? "teraz" : `za ${dep.time_real} min`;
+  const minutes = minutesUntil(dep, now);
+  if (minutes === null) return dep.time_scheduled || "—";
+  return minutes === 0 ? "teraz" : `za ${minutes} min`;
+}
+const TARGET_GROUP_M = 500;
+const AT_TARGET_M = 150;
+const MAX_STOPS = 10;
+const ROUTES_MAX_AGE_MS = 3 * 24 * 36e5;
+function distanceM(a2, b2) {
+  const rad = Math.PI / 180;
+  const x2 = (b2.longitude - a2.longitude) * rad * Math.cos(a2.latitude * rad);
+  const y3 = (b2.latitude - a2.latitude) * rad;
+  return Math.hypot(x2, y3) * 6371e3;
+}
+function targetGroup(stops, to) {
+  const picked = stops.find((s2) => s2.number === to);
+  if (!picked) return [];
+  return stops.filter((s2) => s2.name === picked.name && distanceM(s2, picked) <= TARGET_GROUP_M);
+}
+const keyOf = (line, direction) => JSON.stringify([line, direction]);
+function directLines(patterns, origins, targets) {
+  const result = /* @__PURE__ */ new Map();
+  for (const [line, direction, seq] of patterns) {
+    let lastTarget = -1;
+    seq.forEach((s2, i3) => {
+      if (targets.has(s2)) lastTarget = i3;
+    });
+    for (let i3 = 0; i3 < seq.length - 1; i3++) {
+      if (!origins.has(seq[i3])) continue;
+      const atStop = result.get(seq[i3]) ?? /* @__PURE__ */ new Map();
+      result.set(seq[i3], atStop);
+      const k2 = keyOf(line, direction);
+      const direct = i3 < lastTarget && (atStop.get(k2)?.direct ?? true);
+      atStop.set(k2, { key: { line, direction }, direct });
+    }
   }
-  if (dep.time_scheduled) {
-    const m2 = /^(\d{1,2}):(\d{2})$/.exec(dep.time_scheduled.trim());
-    if (!m2) return dep.time_scheduled;
-    const target = new Date(now);
-    target.setHours(Number(m2[1]), Number(m2[2]), 0, 0);
-    if (target.getTime() < now.getTime() - 6e4) target.setDate(target.getDate() + 1);
-    const diff = Math.round((target.getTime() - now.getTime()) / 6e4);
-    return diff <= 0 ? "teraz" : `za ${diff} min`;
+  return result;
+}
+function planRoute(stops, patterns, origin, radius, to) {
+  const group = targetGroup(stops, to);
+  if (!group.length) return { status: "no_target", targetName: "", stops: [] };
+  const targetName = group[0].name;
+  if (group.some((s2) => distanceM(origin, s2) <= AT_TARGET_M)) return { status: "at_target", targetName, stops: [] };
+  const targets = new Set(group.map((s2) => s2.number));
+  const nearby = stops.filter((s2) => !targets.has(s2.number)).map((s2) => ({ number: s2.number, name: s2.name, distance: distanceM(origin, s2) })).filter((s2) => s2.distance <= radius).sort((a2, b2) => a2.distance - b2.distance);
+  if (!nearby.length) return { status: "no_stops", targetName, stops: [] };
+  const lines = directLines(patterns, new Set(nearby.map((s2) => s2.number)), targets);
+  const taken = /* @__PURE__ */ new Set();
+  const result = [];
+  for (const s2 of nearby) {
+    const keys = [];
+    for (const [k2, v2] of lines.get(s2.number) ?? []) {
+      if (!v2.direct || taken.has(k2)) continue;
+      taken.add(k2);
+      keys.push(v2.key);
+    }
+    if (keys.length) result.push({ ...s2, keys });
   }
-  return "—";
+  return { status: result.length ? "ok" : "no_lines", targetName, stops: result.slice(0, MAX_STOPS) };
+}
+function mergeBoards(plan, boards, now) {
+  const departures = [];
+  const messages = /* @__PURE__ */ new Set();
+  for (const s2 of plan.stops) {
+    const board = boards.get(s2.number);
+    if (!board) continue;
+    if (board.message) messages.add(board.message);
+    const wanted = new Set(s2.keys.map((k2) => keyOf(k2.line, k2.direction)));
+    for (const d2 of board.departures) {
+      if (!wanted.has(keyOf(String(d2.line_number), d2.direction))) continue;
+      departures.push({ ...d2, from_stop: s2.name, from_distance: s2.distance });
+    }
+  }
+  const order = (d2) => minutesUntil(d2, now) ?? Number.MAX_SAFE_INTEGER;
+  departures.sort((a2, b2) => order(a2) - order(b2));
+  return {
+    stop_name: `Do: ${plan.targetName}`,
+    stop_number: "",
+    departures,
+    message: messages.size ? [...messages].join(" · ") : null,
+    updated_at: ""
+  };
+}
+function routesStale(file, now) {
+  const generated = Date.parse(file.generated_at);
+  return !(now - generated <= ROUTES_MAX_AGE_MS);
+}
+function formatDistance(metres) {
+  return `${Math.round(metres / 10) * 10} m`;
+}
+function planMessage(plan, to, radius) {
+  switch (plan.status) {
+    case "no_target":
+      return to ? `Nie znaleziono celu: ${to}` : "Wybierz cel w ustawieniach karty";
+    case "at_target":
+      return "Jesteś już przy celu";
+    case "no_stops":
+      return `Brak przystanków w promieniu ${radius} m`;
+    case "no_lines":
+      return `Brak bezpośrednich połączeń do: ${plan.targetName}`;
+    default:
+      return void 0;
+  }
+}
+function zonePosition(hass, zone) {
+  const a2 = hass?.states?.[zone]?.attributes;
+  if (typeof a2?.latitude !== "number" || typeof a2?.longitude !== "number") return void 0;
+  return { latitude: a2.latitude, longitude: a2.longitude };
 }
 var __defProp$1 = Object.defineProperty;
 var __decorateClass$1 = (decorators, target, key, kind) => {
@@ -751,6 +887,8 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
     super(...arguments);
     this.stale = false;
     this.phase = "clock";
+    this.routesOld = false;
+    this.pollRequest = 0;
   }
   static getConfigElement() {
     return document.createElement("zditm-departures-card-editor");
@@ -759,10 +897,13 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
     return { stop: "", mode: "list", count: 3 };
   }
   setConfig(config) {
-    if (!config.stop && !config.entity) {
-      throw new Error("Podaj numer przystanku (stop) lub encję integracji (entity).");
+    if (!config.stop && !config.entity && config.to === void 0) {
+      throw new Error("Podaj numer przystanku (stop), encję integracji (entity) lub cel (to).");
     }
-    this.config = config;
+    if (this.isRoute) this.data = void 0;
+    this.config = config.to === void 0 ? config : { ...config, to: String(config.to ?? "") };
+    this.notice = void 0;
+    this.routesOld = false;
     this.restart();
   }
   getCardSize() {
@@ -779,6 +920,16 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
   restart() {
     this.stop();
     if (!this.config) return;
+    if (this.isRoute) {
+      this.error = void 0;
+      this.data = void 0;
+      this.origin = void 0;
+      void this.loadLines();
+      this.updateOrigin();
+      this.timer = window.setInterval(() => void this.pollRoute(), this.refreshMs);
+      this.startFlip();
+      return;
+    }
     if (this.config.entity) {
       this.readEntity();
       this.startFlip();
@@ -786,14 +937,21 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
     }
     if (!this.config.stop) return;
     void this.loadLines();
-    const seconds = Math.max(DEFAULTS.minRefresh, this.config.refresh ?? DEFAULTS.refresh);
     void this.poll();
-    this.timer = window.setInterval(() => void this.poll(), seconds * 1e3);
+    this.timer = window.setInterval(() => void this.poll(), this.refreshMs);
     this.startFlip();
   }
-  // Re-read the entity whenever Home Assistant pushes new state (entity mode only).
+  get isRoute() {
+    return this.config?.to !== void 0;
+  }
+  get refreshMs() {
+    return Math.max(DEFAULTS.minRefresh, this.config.refresh ?? DEFAULTS.refresh) * 1e3;
+  }
+  // React to new Home Assistant state: re-read the entity, or notice that the zone moved.
   willUpdate(changed) {
-    if (this.config?.entity && changed.has("hass")) this.readEntity();
+    if (!changed.has("hass")) return;
+    if (this.isRoute) this.updateOrigin();
+    else if (this.config?.entity && changed.has("hass")) this.readEntity();
   }
   readEntity() {
     const entityId = this.config.entity;
@@ -810,7 +968,60 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
       this.stale = false;
     }
   }
+  // hass is replaced on every state change in the house, so only poll when the start really changed.
+  updateOrigin() {
+    if (!this.hass || !this.isConnected) return;
+    const zone = this.config.from ?? DEFAULTS.from;
+    const next = zonePosition(this.hass, zone);
+    if (!next) {
+      this.origin = void 0;
+      this.pollRequest++;
+      this.data = void 0;
+      this.error = `Brak strefy: ${zone}`;
+      return;
+    }
+    if (this.origin?.latitude === next.latitude && this.origin.longitude === next.longitude) return;
+    this.origin = next;
+    this.data = void 0;
+    this.error = void 0;
+    void this.pollRoute();
+  }
+  async pollRoute() {
+    if (!this.origin) return;
+    const request = ++this.pollRequest;
+    const origin = this.origin;
+    const to = this.config.to ?? "";
+    const radius = this.config.radius ?? DEFAULTS.radius;
+    try {
+      const [stops, routes] = await Promise.all([zditmApi.fetchStops(), zditmApi.fetchRoutes()]);
+      const plan = planRoute(stops, routes.patterns, origin, radius, to);
+      const results = await Promise.allSettled(plan.stops.map((s2) => zditmApi.fetchDisplay(s2.number, this.refreshMs - 5e3)));
+      if (request !== this.pollRequest) return;
+      const boards = /* @__PURE__ */ new Map();
+      let failure;
+      results.forEach((r2, i3) => {
+        if (r2.status === "fulfilled") boards.set(plan.stops[i3].number, r2.value);
+        else failure = r2;
+      });
+      if (failure && !boards.size) throw failure.reason;
+      this.data = mergeBoards(plan, boards, /* @__PURE__ */ new Date());
+      this.notice = planMessage(plan, to, radius);
+      this.routesOld = routesStale(routes, Date.now());
+      this.stale = failure !== void 0;
+      this.error = void 0;
+    } catch (e2) {
+      if (request === this.pollRequest) this.pollFailed(e2);
+    }
+  }
+  pollFailed(e2) {
+    if (this.data) {
+      this.stale = true;
+    } else {
+      this.error = e2 instanceof Error ? e2.message : "Błąd pobierania danych";
+    }
+  }
   stop() {
+    this.pollRequest++;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = void 0;
@@ -844,17 +1055,15 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
     }
   }
   async poll() {
+    const request = ++this.pollRequest;
     try {
-      const ttl = Math.max(DEFAULTS.minRefresh, this.config.refresh ?? DEFAULTS.refresh) * 1e3;
-      this.data = await zditmApi.fetchDisplay(this.config.stop, ttl);
+      const data = await zditmApi.fetchDisplay(this.config.stop, this.refreshMs);
+      if (request !== this.pollRequest) return;
+      this.data = data;
       this.error = void 0;
       this.stale = false;
     } catch (e2) {
-      if (this.data) {
-        this.stale = true;
-      } else {
-        this.error = e2 instanceof Error ? e2.message : "Błąd pobierania danych";
-      }
+      if (request === this.pollRequest) this.pollFailed(e2);
     }
   }
   timeText(d2, now) {
@@ -878,12 +1087,17 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
           ${this.stale ? b`<span class="stale" title="Dane nieaktualne">⚠ nieaktualne</span>` : A}
         </div>` : A}
         ${this.data.message ? b`<div class="banner">${this.data.message}</div>` : A}
-        ${shown.length === 0 ? b`<div class="msg">${cfg.lines?.length ? "Brak odjazdów wybranych linii w najbliższych godzinach" : "Brak odjazdów w najbliższych godzinach"}</div>` : mode === "compact" ? this.renderCompact(shown, tramLines, now) : this.renderList(shown, tramLines, now)}
+        ${this.routesOld ? b`<div class="old">⚠ trasy mogą być nieaktualne</div>` : A}
+        ${this.notice ? b`<div class="msg">${this.notice}</div>` : shown.length === 0 ? b`<div class="msg">${cfg.lines?.length ? "Brak odjazdów wybranych linii w najbliższych godzinach" : "Brak odjazdów w najbliższych godzinach"}</div>` : mode === "compact" ? this.renderCompact(shown, tramLines, now) : this.renderList(shown, tramLines, now)}
       </ha-card>`;
   }
   badge(line, tramLines, category) {
     const cat = category ?? categorize(line, this.lineIndex?.get(String(line)), tramLines);
     return b`<span class="badge ${cat}">${line}</span>`;
+  }
+  fromStop(d2) {
+    if (d2.from_stop === void 0) return A;
+    return b`<div class="from">z: ${d2.from_stop} · ${formatDistance(d2.from_distance ?? 0)}</div>`;
   }
   renderList(deps, tramLines, now) {
     return b`<div class="list">
@@ -891,7 +1105,7 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
       const live = isLive(d2);
       return b`<div class="row">
           ${this.badge(d2.line_number, tramLines, d2.category)}
-          <span class="dir">${d2.direction}</span>
+          <div class="dir">${d2.direction}${this.fromStop(d2)}</div>
           <span class="when ${live ? "live" : "sched"}">${live ? b`<span class="dot"></span>` : A}${this.timeText(d2, now)}</span>
         </div>`;
     })}
@@ -903,7 +1117,8 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
     return b`<div class="compact">
       <div class="chead">${this.badge(first.line_number, tramLines, first.category)}<span class="dir">${first.direction}</span></div>
       <div class="big ${live ? "live" : "sched"}">${live ? b`<span class="dot"></span>` : A}${this.timeText(first, now)}</div>
-      ${rest.length ? b`<div class="sub">potem: ${rest.map((d2) => b`<strong>${this.timeText(d2, now)}</strong>`)}</div>` : A}
+      ${this.fromStop(first)}
+      ${rest.length ? b`<div class="sub">potem: ${rest.map((d2) => b`<span>${d2.from_stop === void 0 ? A : b`${d2.line_number} `}<strong>${this.timeText(d2, now)}</strong></span>`)}</div>` : A}
     </div>`;
   }
 };
@@ -924,6 +1139,8 @@ _ZditmDeparturesCard.styles = i$4`
     .badge.night { background:#37474f; }
     .badge.replacement { background:#f9a825; color:#1b1b1b; }
     .dir { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .from { overflow:hidden; text-overflow:ellipsis; font-size:.8rem; color: var(--secondary-text-color); }
+    .old { font-size:.78rem; color: var(--warning-color, #e0a030); margin-bottom:6px; }
     .when { font-weight:600; text-align:right; white-space:nowrap; }
     .when.live { color: var(--success-color, #43a047); }
     .when.sched { color: var(--secondary-text-color); }
@@ -931,6 +1148,7 @@ _ZditmDeparturesCard.styles = i$4`
     @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.35} }
     .compact .chead { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
     .compact .big { font-size:2.2rem; font-weight:700; line-height:1; }
+    .compact .from { margin-top:6px; }
     .compact .sub { margin-top:8px; font-size:.85rem; color: var(--secondary-text-color); display:flex; gap:14px; }
   `;
 let ZditmDeparturesCard = _ZditmDeparturesCard;
@@ -955,6 +1173,12 @@ __decorateClass$1([
 __decorateClass$1([
   r$2()
 ], ZditmDeparturesCard.prototype, "lineIndex");
+__decorateClass$1([
+  r$2()
+], ZditmDeparturesCard.prototype, "notice");
+__decorateClass$1([
+  r$2()
+], ZditmDeparturesCard.prototype, "routesOld");
 /**
  * @license
  * Copyright 2020 Google LLC
@@ -1112,6 +1336,7 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
     super(...arguments);
     this.query = "";
     this.results = [];
+    this.previewRequest = 0;
     this.mapOpen = false;
     this.mapLoading = false;
     this.mapContainerRef = e();
@@ -1119,7 +1344,40 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
   }
   setConfig(config) {
     this.config = { ...config };
-    if (config.stop) void this.loadPreview(config.stop);
+    if (config.to !== void 0) this.config.to = String(config.to ?? "");
+    if (this.source === "route") void this.loadRoutePreview();
+    else if (config.stop) void this.loadPreview(config.stop);
+  }
+  get source() {
+    if (this.config.to !== void 0) return "route";
+    return this.config.entity ? "entity" : "stop";
+  }
+  // Show which nearby stops have a direct line to the destination.
+  async loadRoutePreview() {
+    const request = ++this.previewRequest;
+    const { to, from = DEFAULTS.from, radius = DEFAULTS.radius } = this.config;
+    this.routePlan = void 0;
+    this.routeError = void 0;
+    const origin = zonePosition(this.hass, from);
+    if (!to) return;
+    if (!origin) {
+      this.routeError = `Brak strefy: ${from}`;
+      return;
+    }
+    try {
+      const [stops, routes] = await Promise.all([zditmApi.fetchStops(), zditmApi.fetchRoutes()]);
+      if (request === this.previewRequest) this.routePlan = planRoute(stops, routes.patterns, origin, radius, to);
+    } catch (e2) {
+      if (request === this.previewRequest) this.routeError = e2 instanceof Error ? e2.message : "Błąd pobierania danych";
+    }
+  }
+  emitRoute(patch) {
+    this.emit(patch);
+    void this.loadRoutePreview();
+  }
+  zones() {
+    const states = this.hass?.states ?? {};
+    return Object.keys(states).filter((id) => id.startsWith("zone.")).map((id) => ({ id, name: states[id].attributes?.friendly_name ?? id })).sort((a2, b2) => a2.name.localeCompare(b2.name));
   }
   emit(patch) {
     this.config = { ...this.config, ...patch };
@@ -1134,9 +1392,13 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
     this.results = await zditmApi.searchStops(this.query);
   }
   async pickStop(stop) {
-    this.emit({ stop: stop.number, entity: void 0, title: void 0 });
     this.results = [];
     this.query = stop.name;
+    if (this.source === "route") {
+      this.emitRoute({ to: stop.number, title: void 0 });
+      return;
+    }
+    this.emit({ stop: stop.number, entity: void 0, title: void 0 });
     await this.loadPreview(stop.number);
   }
   async loadPreview(stop) {
@@ -1173,10 +1435,14 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
     this.mapOpen = false;
   }
   selectStopFromMap(picked) {
-    this.emit({ stop: picked.number, entity: void 0, title: void 0 });
     this.results = [];
     this.query = picked.name;
     this.mapHandle?.setSelected(picked.number);
+    if (this.source === "route") {
+      this.emitRoute({ to: picked.number, title: void 0 });
+      return;
+    }
+    this.emit({ stop: picked.number, entity: void 0, title: void 0 });
     void this.loadPreview(picked.number);
   }
   async loadStopDirections(stop) {
@@ -1187,11 +1453,14 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
       return [];
     }
   }
+  willUpdate(changed) {
+    if (changed.has("hass") && !changed.get("hass") && this.config && this.source === "route") void this.loadRoutePreview();
+  }
   updated() {
     const el = this.mapContainerRef.value;
     if (this.mapOpen && el && !this.mapHandle && this.mountMap) {
       this.mapHandle = this.mountMap(el, this.mapStops, {
-        selectedNumber: this.config.stop,
+        selectedNumber: this.source === "route" ? this.config.to : this.config.stop,
         onPick: (p2) => this.selectStopFromMap(p2),
         loadDirections: (n3) => this.loadStopDirections(n3)
       });
@@ -1217,12 +1486,42 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
   }
   onSource(e2) {
     const source = e2.target.value;
-    if (source === "entity") {
+    const noRoute = { to: void 0, from: void 0, radius: void 0 };
+    this.closeMap();
+    this.query = "";
+    this.results = [];
+    if (source === "route") {
+      this.emitRoute({ stop: void 0, entity: void 0, to: "", from: DEFAULTS.from, radius: DEFAULTS.radius });
+    } else if (source === "entity") {
       const first = this.integrationSensors()[0]?.id;
-      this.emit({ stop: void 0, entity: first });
+      this.emit({ ...noRoute, stop: void 0, entity: first });
     } else {
-      this.emit({ entity: void 0 });
+      this.emit({ ...noRoute, entity: void 0 });
     }
+  }
+  renderRouteFields() {
+    const from = this.config.from ?? DEFAULTS.from;
+    const radius = this.config.radius ?? DEFAULTS.radius;
+    const radii = [.../* @__PURE__ */ new Set([100, 200, 300, 500, radius])].sort((a2, b2) => a2 - b2);
+    return b`
+      <label>Skąd (strefa Home Assistant)</label>
+      <select class="ctrl from" @change=${(e2) => this.emitRoute({ from: e2.target.value })}>
+        ${this.zones().map((z2) => b`<option value=${z2.id} ?selected=${from === z2.id}>${z2.name}</option>`)}
+      </select>
+      <label>Promień (w linii prostej)</label>
+      <select class="ctrl radius" @change=${(e2) => this.emitRoute({ radius: Number(e2.target.value) })}>
+        ${radii.map((r2) => b`<option value=${r2} ?selected=${radius === r2}>${r2} m</option>`)}
+      </select>`;
+  }
+  renderRoutePreview() {
+    if (!this.config.to) return A;
+    const plan = this.routePlan;
+    const message = this.routeError ?? (plan ? planMessage(plan, this.config.to, this.config.radius ?? DEFAULTS.radius) : "Ładuję…");
+    return b`<div class="preview">
+      <div class="ptitle">Do: ${plan?.targetName || this.config.to}</div>
+      ${message ? b`<div class="pl muted">${message}</div>` : plan.stops.map((s2) => b`
+        <div class="pl">${s2.name} · ${formatDistance(s2.distance)}: ${[...new Set(s2.keys.map((k2) => k2.line))].join(", ")}</div>`)}
+    </div>`;
   }
   linesValue() {
     return (this.config.lines ?? []).join(", ");
@@ -1239,15 +1538,16 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
   }
   render() {
     if (!this.config) return b``;
-    const source = this.config.entity ? "entity" : "stop";
+    const source = this.source;
     const sensors = this.integrationSensors();
     const directions = source === "entity" ? this.config.entity ? this.entityDirections(this.config.entity) : [] : this.preview ? [...new Set(this.preview.departures.map((d2) => `${d2.line_number} → ${d2.direction}`))].slice(0, 5) : [];
     return b`
       <div class="form">
         <label>Źródło danych</label>
-        <select class="ctrl" @change=${(e2) => this.onSource(e2)}>
+        <select class="ctrl source" @change=${(e2) => this.onSource(e2)}>
           <option value="stop" ?selected=${source === "stop"}>API ZDiTM (numer przystanku)</option>
           <option value="entity" ?selected=${source === "entity"}>Integracja Home Assistant (encja)</option>
+          <option value="route" ?selected=${source === "route"}>Dojazd do celu (przystanki w pobliżu)</option>
         </select>
 
         ${source === "entity" ? b`
@@ -1259,7 +1559,7 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
             </select>` : b`
             <div class="pl muted">Brak encji integracji ZDiTM. Zainstaluj integrację hass-zditm-szczecin i dodaj przystanek.</div>`}
         ` : b`
-          <label>Przystanek *</label>
+          <label>${source === "route" ? "Cel (przystanek) *" : "Przystanek *"}</label>
           <input class="ctrl" .value=${this.query} placeholder="Szukaj po nazwie…"
                  @input=${(e2) => void this.onSearch(e2)} />
           ${this.results.length ? b`<div class="results">
@@ -1278,8 +1578,9 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
           ${this.mapError ? b`<div class="pl muted">${this.mapError}</div>` : A}
           ${this.mapOpen ? b`<div class="mapwrap" ${n2(this.mapContainerRef)}></div>` : A}
         `}
+        ${source === "route" ? b`${this.renderRouteFields()}${this.renderRoutePreview()}` : A}
 
-        ${this.config.stop || this.config.entity ? b`<div class="preview">
+        ${source !== "route" && (this.config.stop || this.config.entity) ? b`<div class="preview">
           <div class="ptitle">${source === "entity" ? "Encja obsługuje:" : `Słupek ${this.config.stop} obsługuje:`}</div>
           ${directions.length ? directions.map((d2) => b`<div class="pl">${d2}</div>`) : b`<div class="pl muted">brak danych podglądu</div>`}
         </div>` : A}
@@ -1305,7 +1606,7 @@ const _ZditmDeparturesCardEditor = class _ZditmDeparturesCardEditor extends i$1 
       this.emit({ count: Number.isFinite(n3) && n3 > 0 ? n3 : void 0 });
     }} />
 
-        ${source === "stop" ? b`
+        ${source !== "entity" ? b`
           <label>Odświeżanie</label>
           <select class="ctrl" @change=${(e2) => this.emit({ refresh: Number(e2.target.value) })}>
             ${[{ v: 30, l: "30 s" }, { v: 60, l: "1 min" }, { v: 90, l: "90 s" }, { v: 120, l: "2 min" }, { v: 300, l: "5 min" }].map((o2) => b`
@@ -1358,6 +1659,12 @@ __decorateClass([
 ], ZditmDeparturesCardEditor.prototype, "preview");
 __decorateClass([
   r$2()
+], ZditmDeparturesCardEditor.prototype, "routePlan");
+__decorateClass([
+  r$2()
+], ZditmDeparturesCardEditor.prototype, "routeError");
+__decorateClass([
+  r$2()
 ], ZditmDeparturesCardEditor.prototype, "mapOpen");
 __decorateClass([
   r$2()
@@ -1371,11 +1678,11 @@ window.customCards = window.customCards || [];
 window.customCards.push({
   type: "zditm-departures-card",
   name: "ZDiTM Odjazdy",
-  description: "Tablica odjazdów ZDiTM Szczecin dla wybranego przystanku.",
+  description: "Tablica odjazdów ZDiTM Szczecin dla wybranego przystanku lub dojazdu do celu.",
   preview: true,
   documentationURL: "https://github.com/GreatAnubis/zditm-departures-card"
 });
-console.info("%c ZDITM-DEPARTURES-CARD %c 0.2.0 ", "background:#1565c0;color:#fff", "background:#333;color:#fff");
+console.info("%c ZDITM-DEPARTURES-CARD %c 0.3.0 ", "background:#1565c0;color:#fff", "background:#333;color:#fff");
 var commonjsGlobal = typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : typeof global !== "undefined" ? global : typeof self !== "undefined" ? self : {};
 function getDefaultExportFromCjs(x2) {
   return x2 && x2.__esModule && Object.prototype.hasOwnProperty.call(x2, "default") ? x2["default"] : x2;

@@ -39,6 +39,8 @@ async function settle(el: ZditmDeparturesCard) { await flush(); await flush(); a
 const text = (el: ZditmDeparturesCard, sel = 'ha-card') =>
   [...el.shadowRoot!.querySelectorAll(sel)].map(n => n.textContent!.replace(/\s+/g, ' ').trim());
 
+const dest = (el: ZditmDeparturesCard) => (el.shadowRoot!.querySelector('input.to') as HTMLInputElement).value;
+
 beforeEach(() => {
   localStorage.clear();
   vi.clearAllMocks();
@@ -52,7 +54,7 @@ afterEach(() => { document.body.innerHTML = ''; });
 describe('route mode', () => {
   it('lists departures from several stops with their origin', async () => {
     const el = await mount();
-    expect(text(el, '.stop')).toEqual(['Do: Arena Szczecin']);
+    expect(dest(el)).toBe('Arena Szczecin');
     expect(text(el, '.badge')).toEqual(['75', '7']);
     expect(text(el, '.from')).toEqual(['z: Dalszy · 220 m', 'z: Bliski · 110 m']);
   });
@@ -75,7 +77,7 @@ describe('route mode', () => {
   it.each([
     ['missing zone', { from: 'zone.xyz' }, 'Brak strefy: zone.xyz'],
     ['no stops', { radius: 50 }, 'Brak przystanków w promieniu 50 m'],
-    ['no destination chosen', { to: '' }, 'Wpisz cel w polu „Dokąd?”'],
+    ['no destination chosen', { to: '' }, 'Wpisz cel w polu „Dokąd”'],
     ['no destination, field hidden', { to: '', search: false }, 'Wybierz cel w ustawieniach karty'],
     ['unknown destination', { to: '999' }, 'Nie znaleziono celu: 999'],
   ])('explains: %s', async (_n, cfg, message) => {
@@ -121,7 +123,7 @@ describe('route mode', () => {
     await settle(el);
     release(BOARDS.A1);
     await settle(el);
-    expect(text(el, '.stop')).toEqual(['Do: Inny cel']);
+    expect(dest(el)).toBe('Inny cel');
     expect(text(el, '.badge')).toEqual(['7']);
   });
 
@@ -210,11 +212,11 @@ describe('"Dokąd?" field', () => {
     expect(results(el).map(r => r.textContent!.trim())).toEqual(['Inny cel']);
     results(el)[0].click();
     await settle(el);
-    expect(text(el, '.stop')).toEqual(['Do: Inny cel']);
+    expect(dest(el)).toBe('Inny cel');
     expect(text(el, '.badge')).toEqual(['7']);
     expect(results(el)).toEqual([]);
-    expect(field(el)!.value).toBe('');
-    expect(text(await mount({ title: 'Na mecz' }), '.stop')).toEqual(['Do: Inny cel']);
+    expect(text(el, '.stop')).toEqual([]);
+    expect(dest(await mount({ title: 'Na mecz' }))).toBe('Inny cel');
   });
 
   it('returns to the configured destination', async () => {
@@ -224,9 +226,9 @@ describe('"Dokąd?" field', () => {
     await settle(el);
     (el.shadowRoot!.querySelector('.reset') as HTMLElement).click();
     await settle(el);
-    expect(text(el, '.stop')).toEqual(['Do: Arena Szczecin']);
+    expect(dest(el)).toBe('Arena Szczecin');
     expect(el.shadowRoot!.querySelector('.reset')).toBeNull();
-    expect(text(await mount(), '.stop')).toEqual(['Do: Arena Szczecin']);
+    expect(dest(await mount())).toBe('Arena Szczecin');
   });
 
   it('starts from an empty destination, picking the first hint with Enter', async () => {
@@ -234,7 +236,7 @@ describe('"Dokąd?" field', () => {
     await type(el, 'arena');
     field(el)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
     await settle(el);
-    expect(text(el, '.stop')).toEqual(['Do: Arena Szczecin']);
+    expect(dest(el)).toBe('Arena Szczecin');
   });
 
   it('says when nothing matches and closes hints with Escape', async () => {
@@ -277,7 +279,7 @@ describe('settings preview', () => {
 
   it('shows the configured destination, not the one remembered on this device', async () => {
     localStorage.setItem(KEY, 'U1');
-    expect(text(await mountPreview(), '.stop')).toEqual(['Do: Arena Szczecin']);
+    expect(dest(await mountPreview())).toBe('Arena Szczecin');
     expect(localStorage.getItem(KEY)).toBe('U1');
   });
 
@@ -290,7 +292,7 @@ describe('settings preview', () => {
     await settle(el);
     (el.shadowRoot!.querySelector('.place') as HTMLElement).click();
     await settle(el);
-    expect(text(el, '.stop')).toEqual(['Do: Inny cel']);
+    expect(dest(el)).toBe('Inny cel');
     expect(localStorage.getItem(KEY)).toBe('A1');
     (el.shadowRoot!.querySelector('.reset') as HTMLElement).click();
     await settle(el);
@@ -300,13 +302,13 @@ describe('settings preview', () => {
   it('switches with dashboard edit mode and back', async () => {
     localStorage.setItem(KEY, 'U1');
     const el = await mount();
-    expect(text(el, '.stop')).toEqual(['Do: Inny cel']);
+    expect(dest(el)).toBe('Inny cel');
     el.preview = true;
     await settle(el);
-    expect(text(el, '.stop')).toEqual(['Do: Arena Szczecin']);
+    expect(dest(el)).toBe('Arena Szczecin');
     el.preview = false;
     await settle(el);
-    expect(text(el, '.stop')).toEqual(['Do: Inny cel']);
+    expect(dest(el)).toBe('Inny cel');
   });
 });
 
@@ -340,7 +342,7 @@ describe('"Skąd" list', () => {
     localStorage.setItem('zditm-departures-card:to:zone.home:T1', 'U1');
     const el = await mount({}, zones());
     await pick(el, 'zone.work');
-    expect(text(el, '.stop')).toEqual(['Do: Inny cel']);
+    expect(dest(el)).toBe('Inny cel');
     (el.shadowRoot!.querySelector('.reset') as HTMLElement).click();
     await settle(el);
     expect(select(el)!.value).toBe('zone.work');
@@ -381,5 +383,63 @@ describe('"Skąd" list', () => {
     expect(select(await mount())).toBeNull();
     expect(select(await mount({ search: false }, zones()))).toBeNull();
     expect(select(await mount({ to: undefined, stop: 'A1' }, zones()))).toBeNull();
+  });
+});
+
+describe('consistent fields', () => {
+  const input = (el: ZditmDeparturesCard) => el.shadowRoot!.querySelector('input.to') as HTMLInputElement;
+
+  it('labels both rows alike and drops the duplicate heading', async () => {
+    const zone = (latitude: number) => ({ attributes: { latitude, longitude: 14.5 } });
+    const el = await mount({}, { states: { 'zone.home': zone(53.4), 'zone.work': zone(53.41) } });
+    expect(text(el, '.lbl')).toEqual(['Skąd', 'Dokąd']);
+    expect(text(el, '.head')).toEqual([]);
+  });
+
+  it('keeps the heading when the fields are hidden', async () => {
+    expect(text(await mount({ search: false }), '.stop')).toEqual(['Do: Arena Szczecin']);
+  });
+
+  it('still marks outdated data without a heading', async () => {
+    api.fetchDisplay.mockImplementation((n: string) =>
+      n === 'A1' ? Promise.reject(new Error('net')) : Promise.resolve(BOARDS[n]));
+    expect(text(await mount(), '.stale')).toEqual(['⚠ nieaktualne']);
+  });
+
+  it('empties the field for typing and restores the destination when left', async () => {
+    const el = await mount();
+    input(el).focus();
+    await settle(el);
+    expect(input(el).value).toBe('');
+    expect(input(el).placeholder).toBe('Arena Szczecin');
+    input(el).value = 'inny';
+    input(el).dispatchEvent(new Event('input'));
+    await settle(el);
+    input(el).blur();
+    await settle(el);
+    expect(dest(el)).toBe('Arena Szczecin');
+    expect(text(el, '.place')).toEqual([]);
+  });
+
+  it('keeps hints open while moving to them with the keyboard', async () => {
+    const el = await mount();
+    input(el).focus();
+    input(el).value = 'inny';
+    input(el).dispatchEvent(new Event('input'));
+    await settle(el);
+    (el.shadowRoot!.querySelector('.place') as HTMLElement).focus();
+    await settle(el);
+    expect(text(el, '.place')).toEqual(['Inny cel']);
+  });
+
+  it('shows the picked name at once, before departures arrive', async () => {
+    const el = await mount();
+    input(el).value = 'inny';
+    input(el).dispatchEvent(new Event('input'));
+    await settle(el);
+    api.fetchDisplay.mockImplementation(() => new Promise(() => {}));
+    (el.shadowRoot!.querySelector('.place') as HTMLElement).click();
+    await settle(el);
+    expect(dest(el)).toBe('Inny cel');
   });
 });

@@ -211,7 +211,7 @@ export class ZditmDeparturesCardEditor extends LitElement {
       </select>
       <label><input type="checkbox" class="search" .checked=${this.config.search !== false}
         @change=${(e: Event) => this.emit({ search: (e.target as HTMLInputElement).checked ? undefined : false })} />
-        Pola „Skąd” i „Dokąd?” na karcie</label>`;
+        Pola „Skąd” i „Dokąd” na karcie</label>`;
   }
 
   private renderRoutePreview(): TemplateResult | typeof nothing {

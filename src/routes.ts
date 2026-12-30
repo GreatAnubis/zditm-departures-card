@@ -115,7 +115,7 @@ export function formatDistance(metres: number): string {
 export function planMessage(plan: RoutePlan, to: string, radius: number, search = false): string | undefined {
   switch (plan.status) {
     case 'no_target': return to ? `Nie znaleziono celu: ${to}`
-      : search ? 'Wpisz cel w polu „Dokąd?”' : 'Wybierz cel w ustawieniach karty';
+      : search ? 'Wpisz cel w polu „Dokąd”' : 'Wybierz cel w ustawieniach karty';
     case 'at_target': return 'Jesteś już przy celu';
     case 'no_stops': return `Brak przystanków w promieniu ${radius} m`;
     case 'no_lines': return `Brak bezpośrednich połączeń do: ${plan.targetName}`;

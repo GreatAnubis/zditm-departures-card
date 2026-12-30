@@ -52,7 +52,7 @@ from: zone.home      # strefa Home Assistant, od której liczymy
 radius: 300          # promień w metrach
 ```
 
-- Pola **„Skąd”** (strefy Home Assistant, gdy jest więcej niż jedna) i **„Dokąd?”** na karcie pozwalają zmienić trasę
+- Pola **„Skąd”** (strefy Home Assistant, gdy jest więcej niż jedna) i **„Dokąd”** na karcie pozwalają zmienić trasę
   bez edycji pulpitu. Wybór zapamiętuje się na danym urządzeniu, a ✕ przywraca cel z ustawień.
   `to: ""` to karta bez celu domyślnego, `search: false` ukrywa oba pola.
 - Odległość jest liczona w linii prostej, dojście może być dłuższe.
@@ -82,7 +82,7 @@ count: 3             # 1, 2, 3 … lub duża wartość, aby pokazać wszystkie
 | `entity` | — (wymagane, jeśli brak `stop` i `to`) | Encja sensora integracji (tryb HA) |
 | `to` | — | Numer słupka celu (tryb „Dojazd do celu”) |
 | `from` | `zone.home` | Domyślna strefa startowa (tylko z `to`) |
-| `search` | `true` | Pola „Skąd” i „Dokąd?” na karcie (tylko z `to`) |
+| `search` | `true` | Pola „Skąd” i „Dokąd” na karcie (tylko z `to`) |
 | `radius` | `300` | Promień w metrach (tylko z `to`) |
 | `title` | nazwa z API | Nagłówek karty |
 | `lines` | wszystkie | Filtr linii |

@@ -20,6 +20,8 @@ export class ZditmDeparturesCard extends LitElement {
   @state() private routesOld = false;
   @state() private chosen?: string;       // route mode: destination picked on the card
   @state() private chosenFrom?: string;   // route mode: starting zone picked on the card
+  @state() private targetName = '';       // route mode: name of the current destination
+  @state() private editing = false;       // the destination field is being typed into
   @state() private query = '';
   @state() private places: Place[] = [];
   private origin?: Position;
@@ -44,8 +46,8 @@ export class ZditmDeparturesCard extends LitElement {
     this.config = config.to === undefined ? config : { ...config, to: String(config.to ?? '') };
     this.notice = undefined;
     this.routesOld = false;
-    this.query = '';
-    this.places = [];
+    this.targetName = '';
+    this.stopEditing();
     this.chosen = this.showSearch ? this.stored('to') : undefined;
     this.chosenFrom = this.showSearch ? this.stored('from') : undefined;
     this.restart();
@@ -112,15 +114,15 @@ export class ZditmDeparturesCard extends LitElement {
     this.updateOrigin();
   }
 
-  private setTarget(number: string | undefined): void {
-    this.store('to', number);
-    this.applyTarget(number);
+  private setTarget(place?: Place): void {
+    this.store('to', place?.number);
+    this.applyTarget(place?.number, place?.name);
   }
 
-  private applyTarget(number: string | undefined): void {
+  private applyTarget(number: string | undefined, name = ''): void {
     this.chosen = number;
-    this.query = '';
-    this.places = [];
+    this.targetName = name;
+    this.stopEditing();
     if (!this.origin) return;
     this.data = undefined;
     this.error = undefined;
@@ -128,9 +130,23 @@ export class ZditmDeparturesCard extends LitElement {
     void this.pollRoute();
   }
 
+  private stopEditing(): void {
+    this.editing = false;
+    this.query = '';
+    this.places = [];
+    // Also hides the on-screen keyboard after a pick.
+    this.renderRoot?.querySelector<HTMLInputElement>('input.to')?.blur();
+  }
+
+  // Leaving the field cancels typing, unless focus only moved to one of the hints.
+  private onSearchFocusOut(e: FocusEvent): void {
+    if (this.editing && !(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) this.stopEditing();
+  }
+
   private async onQuery(e: Event): Promise<void> {
     const query = (e.target as HTMLInputElement).value;
     this.query = query;
+    this.editing = true;
     try {
       const stops = await zditmApi.fetchStops();
       if (query === this.query) this.places = searchPlaces(stops, query, this.origin);
@@ -138,30 +154,37 @@ export class ZditmDeparturesCard extends LitElement {
   }
 
   private onQueryKey(e: KeyboardEvent): void {
-    if (e.key === 'Enter' && this.places.length) this.setTarget(this.places[0].number);
-    if (e.key === 'Escape') { this.query = ''; this.places = []; }
+    if (e.key === 'Enter' && this.places.length) this.setTarget(this.places[0]);
+    if (e.key === 'Escape') this.stopEditing();
   }
 
   private renderSearch(): TemplateResult | typeof nothing {
     if (!this.showSearch) return nothing;
     const zones = listZones(this.hass);
     const from = this.chosenFrom ?? this.configuredFrom;
-    return html`<div class="search">
+    const canReset = this.chosen !== undefined && !!this.config.to && !this.editing;
+    return html`<div class="search" @focusout=${(e: FocusEvent) => this.onSearchFocusOut(e)}>
       ${zones.length > 1 ? html`<label class="field">
         <span class="lbl">Skąd</span>
         <select class="from-zone" @change=${(e: Event) => this.setFrom((e.target as HTMLSelectElement).value)}>
           ${zones.map(z => html`<option value=${z.id} .selected=${z.id === from}>${z.name}</option>`)}
         </select>
+        <span class="icon">▾</span>
       </label>` : nothing}
       <div class="field">
-        <input class="to" type="text" placeholder="Dokąd?" aria-label="Dokąd?" autocomplete="off" .value=${this.query}
+        <span class="lbl">Dokąd</span>
+        <input class="to" type="text" aria-label="Dokąd" autocomplete="off"
+               placeholder=${this.targetName || 'Wpisz przystanek'}
+               .value=${this.editing ? this.query : this.targetName}
+               @focus=${() => { this.editing = true; }}
                @input=${(e: Event) => void this.onQuery(e)} @keydown=${(e: KeyboardEvent) => this.onQueryKey(e)} />
-        ${this.chosen !== undefined && this.config.to ? html`
-          <button type="button" class="reset" title="Wróć do celu z ustawień karty"
+        ${canReset ? html`
+          <button type="button" class="icon reset" title="Wróć do celu z ustawień karty"
                   @click=${() => this.setTarget(undefined)}>✕</button>` : nothing}
       </div>
       ${this.places.map(p => html`
-        <button type="button" class="place" @click=${() => this.setTarget(p.number)}>
+        <button type="button" class="place" @mousedown=${(e: Event) => e.preventDefault()}
+                @click=${() => this.setTarget(p)}>
           ${p.name}${p.hint ? html` <span class="hint">${p.hint}</span>` : nothing}</button>`)}
       ${this.query.trim() && !this.places.length ? html`<div class="msg">Nie znaleziono przystanku</div>` : nothing}
     </div>`;
@@ -228,6 +251,7 @@ export class ZditmDeparturesCard extends LitElement {
       // Slightly below the polling interval: otherwise every other poll would hit the cache.
       const results = await Promise.allSettled(plan.stops.map(s => zditmApi.fetchDisplay(s.number, this.refreshMs - 5000)));
       if (request !== this.pollRequest) return;
+      this.targetName = plan.targetName;
 
       const boards = new Map<string, DisplayResponse>();
       let failure: PromiseRejectedResult | undefined;
@@ -311,7 +335,8 @@ export class ZditmDeparturesCard extends LitElement {
     const mode = cfg.mode ?? DEFAULTS.mode;
     const shown = selectDepartures(filtered, mode, cfg.count ?? DEFAULTS.count);
     // A fixed title would describe the configured destination, not the one picked on the card.
-    const title = (this.chosen === undefined ? cfg.title : undefined) ?? this.data.stop_name;
+    // The "Dokąd" field already names the destination, so it needs no heading of its own.
+    const title = (this.chosen === undefined ? cfg.title : undefined) ?? (this.showSearch ? '' : this.data.stop_name);
     const showHeader = cfg.show_header ?? DEFAULTS.show_header;
     const now = new Date();
 
@@ -382,13 +407,17 @@ export class ZditmDeparturesCard extends LitElement {
     .badge.replacement { background:#f9a825; color:#1b1b1b; }
     .dir { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .search { margin-bottom:10px; }
-    .field { display:flex; align-items:center; gap:6px; margin-bottom:6px; }
-    .lbl { font-size:.85rem; color: var(--secondary-text-color); padding:0 6px 0 2px; }
-    .to, .from-zone { flex:1; min-width:0; box-sizing:border-box; padding:9px 12px; font:inherit; border-radius:8px;
+    .field { position:relative; display:flex; align-items:center; margin-bottom:6px; }
+    .lbl { flex:none; width:3.06rem; font-size:.85rem; color: var(--secondary-text-color); }
+    .to, .from-zone { flex:1; min-width:0; height:40px; box-sizing:border-box; margin:0; padding:0 40px 0 12px;
+          font:inherit; border-radius:8px; appearance:none; -webkit-appearance:none; text-overflow:ellipsis;
           border:1px solid var(--divider-color); background: var(--secondary-background-color); color: var(--primary-text-color); }
     .to:focus, .from-zone:focus { outline:none; border-color: var(--primary-color); }
+    .icon { position:absolute; right:0; width:40px; height:40px; display:flex; align-items:center; justify-content:center;
+            color: var(--secondary-text-color); pointer-events:none; }
+    .icon.reset { pointer-events:auto; padding:0; }
     .reset, .place { font:inherit; color: var(--primary-text-color); background:none; border:none; cursor:pointer; }
-    .place { display:block; width:100%; text-align:left; padding:9px 12px; border-bottom:1px solid var(--divider-color); }
+    .place { display:block; width:calc(100% - 3.06rem); margin-left:3.06rem; text-align:left; padding:9px 12px; border-bottom:1px solid var(--divider-color); }
     .place:hover, .place:focus { background: var(--secondary-background-color); }
     .hint { font-size:.8rem; color: var(--secondary-text-color); }
     .from { overflow:hidden; text-overflow:ellipsis; font-size:.8rem; color: var(--secondary-text-color); }

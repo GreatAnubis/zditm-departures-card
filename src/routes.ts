@@ -94,7 +94,7 @@ export function mergeBoards(plan: RoutePlan, boards: Map<string, DisplayResponse
   const order = (d: Departure) => minutesUntil(d, now) ?? Number.MAX_SAFE_INTEGER;
   departures.sort((a, b) => order(a) - order(b));
   return {
-    stop_name: `Do: ${plan.targetName}`,
+    stop_name: plan.targetName ? `Do: ${plan.targetName}` : '',
     stop_number: '',
     departures,
     message: messages.size ? [...messages].join(' · ') : null,

@@ -258,3 +258,7 @@ describe('"Dokąd?" field', () => {
     expect(field(await mount({ to: undefined, stop: 'A1' }))).toBeNull();
   });
 });
+
+it('shows no empty heading before a destination is chosen', async () => {
+  expect(text(await mount({ to: '' }), '.head')).toEqual([]);
+});

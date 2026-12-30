@@ -278,7 +278,7 @@ export class ZditmDeparturesCard extends LitElement {
     return html`
       <ha-card>
         ${this.renderSearch()}
-        ${showHeader ? html`<div class="head">
+        ${showHeader && (title || this.stale) ? html`<div class="head">
           <span class="stop">${title}</span>
           ${this.stale ? html`<span class="stale" title="Dane nieaktualne">⚠ nieaktualne</span>` : nothing}
         </div>` : nothing}

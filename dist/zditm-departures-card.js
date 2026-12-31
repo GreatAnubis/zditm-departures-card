@@ -1079,6 +1079,10 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
       ${this.query.trim() && !this.places.length ? b`<div class="msg">Nie znaleziono przystanku</div>` : A}
     </div>`;
   }
+  // Slightly below the polling interval: otherwise every other poll would hit the cache.
+  get maxAgeMs() {
+    return this.refreshMs - 5e3;
+  }
   get refreshMs() {
     return Math.max(DEFAULTS.minRefresh, this.config.refresh ?? DEFAULTS.refresh) * 1e3;
   }
@@ -1140,7 +1144,7 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
     try {
       const [stops, routes] = await Promise.all([zditmApi.fetchStops(), zditmApi.fetchRoutes()]);
       const plan = planRoute(stops, routes.patterns, origin, radius, to);
-      const results = await Promise.allSettled(plan.stops.map((s2) => zditmApi.fetchDisplay(s2.number, this.refreshMs - 5e3)));
+      const results = await Promise.allSettled(plan.stops.map((s2) => zditmApi.fetchDisplay(s2.number, this.maxAgeMs)));
       if (request !== this.pollRequest) return;
       this.targetName = plan.targetName;
       const boards = /* @__PURE__ */ new Map();
@@ -1203,7 +1207,7 @@ const _ZditmDeparturesCard = class _ZditmDeparturesCard extends i$1 {
   async poll() {
     const request = ++this.pollRequest;
     try {
-      const data = await zditmApi.fetchDisplay(this.config.stop, this.refreshMs);
+      const data = await zditmApi.fetchDisplay(this.config.stop, this.maxAgeMs);
       if (request !== this.pollRequest) return;
       this.data = data;
       this.error = void 0;
@@ -1863,7 +1867,7 @@ window.customCards.push({
   preview: true,
   documentationURL: "https://github.com/GreatAnubis/zditm-departures-card"
 });
-console.info("%c ZDITM-DEPARTURES-CARD %c 0.5.1 ", "background:#1565c0;color:#fff", "background:#333;color:#fff");
+console.info("%c ZDITM-DEPARTURES-CARD %c 0.5.2 ", "background:#1565c0;color:#fff", "background:#333;color:#fff");
 var commonjsGlobal = typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : typeof global !== "undefined" ? global : typeof self !== "undefined" ? self : {};
 function getDefaultExportFromCjs(x2) {
   return x2 && x2.__esModule && Object.prototype.hasOwnProperty.call(x2, "default") ? x2["default"] : x2;

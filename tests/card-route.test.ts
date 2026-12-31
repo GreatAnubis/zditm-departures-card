@@ -446,7 +446,7 @@ describe('consistent fields', () => {
 
 it('stop mode also gets fresh data on every poll', async () => {
   await mount({ to: undefined, stop: 'A1', refresh: 30 });
-  expect(api.fetchDisplay.mock.calls[0]).toEqual(['A1', 25000]);
+  expect(api.fetchDisplay).toHaveBeenLastCalledWith('A1', 25000);
   await mount({ to: undefined, stop: 'A1', refresh: 5 });   // clamped to 20 s
-  expect(api.fetchDisplay.mock.calls[1]).toEqual(['A1', 15000]);
+  expect(api.fetchDisplay).toHaveBeenLastCalledWith('A1', 15000);
 });

@@ -190,6 +190,8 @@ export class ZditmDeparturesCard extends LitElement {
     </div>`;
   }
 
+  // Slightly below the polling interval: otherwise every other poll would hit the cache.
+  private get maxAgeMs(): number { return this.refreshMs - 5000; }
   private get refreshMs(): number {
     return Math.max(DEFAULTS.minRefresh, this.config.refresh ?? DEFAULTS.refresh) * 1000;
   }
@@ -248,8 +250,7 @@ export class ZditmDeparturesCard extends LitElement {
     try {
       const [stops, routes] = await Promise.all([zditmApi.fetchStops(), zditmApi.fetchRoutes()]);
       const plan = planRoute(stops, routes.patterns, origin, radius, to);
-      // Slightly below the polling interval: otherwise every other poll would hit the cache.
-      const results = await Promise.allSettled(plan.stops.map(s => zditmApi.fetchDisplay(s.number, this.refreshMs - 5000)));
+      const results = await Promise.allSettled(plan.stops.map(s => zditmApi.fetchDisplay(s.number, this.maxAgeMs)));
       if (request !== this.pollRequest) return;
       this.targetName = plan.targetName;
 
@@ -311,7 +312,7 @@ export class ZditmDeparturesCard extends LitElement {
   private async poll(): Promise<void> {
     const request = ++this.pollRequest;
     try {
-      const data = await zditmApi.fetchDisplay(this.config.stop!, this.refreshMs);
+      const data = await zditmApi.fetchDisplay(this.config.stop!, this.maxAgeMs);
       if (request !== this.pollRequest) return;
       this.data = data;
       this.error = undefined;
